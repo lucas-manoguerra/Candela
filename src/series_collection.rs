@@ -6,6 +6,10 @@ use crate::time_scale::TimeScale;
 pub enum SeriesCollectionError {
     DuplicateSeriesId(SeriesId),
     UnknownSeriesId(SeriesId),
+    MismatchedPointTimestamps {
+        candlestick_timestamp_ms: i64,
+        histogram_timestamp_ms: i64,
+    },
     Series(SeriesError),
 }
 
@@ -135,6 +139,133 @@ impl SeriesCollection {
 
     pub fn time_scale(&self) -> &TimeScale {
         &self.time_scale
+    }
+
+    pub fn clear(&mut self) -> bool {
+        if self.series.is_empty() {
+            return false;
+        }
+        self.series.clear();
+        self.time_scale = TimeScale::default();
+        true
+    }
+
+    pub fn upsert_paired_points(
+        &mut self,
+        candlestick_id: SeriesId,
+        candlestick_point: CandlestickPoint,
+        histogram_id: SeriesId,
+        histogram_point: crate::histogram::HistogramPoint,
+    ) -> Result<(), SeriesCollectionError> {
+        let candlestick_timestamp_ms = candlestick_point.timestamp_ms();
+        let histogram_timestamp_ms = histogram_point.timestamp_ms();
+        if candlestick_timestamp_ms != histogram_timestamp_ms {
+            return Err(SeriesCollectionError::MismatchedPointTimestamps {
+                candlestick_timestamp_ms,
+                histogram_timestamp_ms,
+            });
+        }
+        let timestamp_exists = self
+            .time_scale
+            .timestamps()
+            .binary_search(&candlestick_timestamp_ms)
+            .is_ok();
+        let last_shared_timestamp = self.time_scale.timestamps().last().copied();
+
+        let candlestick_index = self
+            .series
+            .iter()
+            .position(|entry| matches!(entry, ChartSeries::Candlestick(series) if series.id() == candlestick_id))
+            .ok_or(SeriesCollectionError::UnknownSeriesId(candlestick_id))?;
+        let histogram_index = self
+            .series
+            .iter()
+            .position(|entry| matches!(entry, ChartSeries::Histogram(series) if series.id() == histogram_id))
+            .ok_or(SeriesCollectionError::UnknownSeriesId(histogram_id))?;
+
+        if let ChartSeries::Candlestick(series) = &mut self.series[candlestick_index] {
+            series.upsert(candlestick_point);
+        }
+        if let ChartSeries::Histogram(series) = &mut self.series[histogram_index] {
+            series.upsert(histogram_point);
+        }
+        self.update_shared_time_scale(
+            candlestick_timestamp_ms,
+            timestamp_exists,
+            last_shared_timestamp,
+        );
+        Ok(())
+    }
+
+    pub fn update_last_paired_points(
+        &mut self,
+        candlestick_id: SeriesId,
+        candlestick_point: CandlestickPoint,
+        histogram_id: SeriesId,
+        histogram_point: crate::histogram::HistogramPoint,
+    ) -> Result<(), SeriesCollectionError> {
+        let candlestick_timestamp_ms = candlestick_point.timestamp_ms();
+        let histogram_timestamp_ms = histogram_point.timestamp_ms();
+        if candlestick_timestamp_ms != histogram_timestamp_ms {
+            return Err(SeriesCollectionError::MismatchedPointTimestamps {
+                candlestick_timestamp_ms,
+                histogram_timestamp_ms,
+            });
+        }
+        let timestamp_exists = self
+            .time_scale
+            .timestamps()
+            .binary_search(&candlestick_timestamp_ms)
+            .is_ok();
+        let last_shared_timestamp = self.time_scale.timestamps().last().copied();
+
+        let candlestick_index = self
+            .series
+            .iter()
+            .position(|entry| matches!(entry, ChartSeries::Candlestick(series) if series.id() == candlestick_id))
+            .ok_or(SeriesCollectionError::UnknownSeriesId(candlestick_id))?;
+        let histogram_index = self
+            .series
+            .iter()
+            .position(|entry| matches!(entry, ChartSeries::Histogram(series) if series.id() == histogram_id))
+            .ok_or(SeriesCollectionError::UnknownSeriesId(histogram_id))?;
+
+        let candlestick_last = match &self.series[candlestick_index] {
+            ChartSeries::Candlestick(series) => {
+                series.points().last().map(|point| point.timestamp_ms())
+            }
+            ChartSeries::Histogram(_) => None,
+        };
+        let histogram_last = match &self.series[histogram_index] {
+            ChartSeries::Histogram(series) => {
+                series.points().last().map(|point| point.timestamp_ms())
+            }
+            ChartSeries::Candlestick(_) => None,
+        };
+
+        for last_timestamp_ms in [candlestick_last, histogram_last].into_iter().flatten() {
+            if candlestick_timestamp_ms < last_timestamp_ms {
+                return Err(SeriesCollectionError::Series(
+                    SeriesError::OutOfOrderUpdate {
+                        last_timestamp_ms,
+                        incoming_timestamp_ms: candlestick_timestamp_ms,
+                    },
+                ));
+            }
+        }
+
+        if let ChartSeries::Candlestick(series) = &mut self.series[candlestick_index] {
+            series.update_last(candlestick_point)?;
+        }
+        if let ChartSeries::Histogram(series) = &mut self.series[histogram_index] {
+            series.update_last(histogram_point)?;
+        }
+        self.update_shared_time_scale(
+            candlestick_timestamp_ms,
+            timestamp_exists,
+            last_shared_timestamp,
+        );
+        Ok(())
     }
 
     pub fn replace_series_points<I>(
@@ -368,6 +499,144 @@ mod tests {
             )
             .unwrap();
         series
+    }
+
+    #[test]
+    fn paired_upsert_updates_both_series_with_one_shared_timestamp() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(0, 100.0)]))
+            .unwrap();
+
+        collection
+            .upsert_paired_points(
+                SeriesId::new(1),
+                candle_point(60_000, 11.0),
+                SeriesId::new(2),
+                histogram_point(60_000, 110.0),
+            )
+            .unwrap();
+
+        assert_eq!(collection.time_scale().timestamps(), &[0, 60_000]);
+        match collection.series(SeriesId::new(1)).unwrap() {
+            ChartSeriesRef::Candlestick(series) => assert_eq!(series.points()[1].close(), 11.0),
+            ChartSeriesRef::Histogram(_) => panic!("unexpected series type"),
+        }
+        match collection.series(SeriesId::new(2)).unwrap() {
+            ChartSeriesRef::Histogram(series) => assert_eq!(series.points()[1].value(), 110.0),
+            ChartSeriesRef::Candlestick(_) => panic!("unexpected series type"),
+        }
+    }
+
+    #[test]
+    fn paired_updates_reject_mismatched_timestamps_without_mutation() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(0, 100.0)]))
+            .unwrap();
+        let before = collection.clone();
+
+        assert_eq!(
+            collection.upsert_paired_points(
+                SeriesId::new(1),
+                candle_point(60_000, 11.0),
+                SeriesId::new(2),
+                histogram_point(120_000, 110.0),
+            ),
+            Err(SeriesCollectionError::MismatchedPointTimestamps {
+                candlestick_timestamp_ms: 60_000,
+                histogram_timestamp_ms: 120_000,
+            })
+        );
+        assert_eq!(collection, before);
+    }
+
+    #[test]
+    fn paired_realtime_update_is_atomic_when_either_series_rejects_order() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0), (120_000, 12.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(0, 100.0), (240_000, 110.0)]))
+            .unwrap();
+        let before = collection.clone();
+
+        assert_eq!(
+            collection.update_last_paired_points(
+                SeriesId::new(1),
+                candle_point(180_000, 13.0),
+                SeriesId::new(2),
+                histogram_point(180_000, 120.0),
+            ),
+            Err(SeriesCollectionError::Series(
+                SeriesError::OutOfOrderUpdate {
+                    last_timestamp_ms: 240_000,
+                    incoming_timestamp_ms: 180_000,
+                }
+            ))
+        );
+        assert_eq!(collection, before);
+    }
+
+    #[test]
+    fn paired_realtime_update_appends_and_replaces_both_series() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(0, 100.0)]))
+            .unwrap();
+
+        collection
+            .update_last_paired_points(
+                SeriesId::new(1),
+                candle_point(60_000, 11.0),
+                SeriesId::new(2),
+                histogram_point(60_000, 110.0),
+            )
+            .unwrap();
+        collection
+            .update_last_paired_points(
+                SeriesId::new(1),
+                candle_point(60_000, 12.0),
+                SeriesId::new(2),
+                histogram_point(60_000, 120.0),
+            )
+            .unwrap();
+
+        assert_eq!(collection.time_scale().timestamps(), &[0, 60_000]);
+        match collection.series(SeriesId::new(1)).unwrap() {
+            ChartSeriesRef::Candlestick(series) => assert_eq!(series.points()[1].close(), 12.0),
+            ChartSeriesRef::Histogram(_) => panic!("unexpected series type"),
+        }
+        match collection.series(SeriesId::new(2)).unwrap() {
+            ChartSeriesRef::Histogram(series) => assert_eq!(series.points()[1].value(), 120.0),
+            ChartSeriesRef::Candlestick(_) => panic!("unexpected series type"),
+        }
+    }
+
+    #[test]
+    fn clear_removes_all_series_and_shared_time_coordinates() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(60_000, 100.0)]))
+            .unwrap();
+
+        assert!(collection.clear());
+        assert!(!collection.clear());
+        assert!(collection.is_empty());
+        assert!(collection.time_scale().is_empty());
     }
 
     #[test]
