@@ -268,6 +268,50 @@ impl SeriesCollection {
         Ok(())
     }
 
+    pub fn replace_paired_points<C, H>(
+        &mut self,
+        candlestick_id: SeriesId,
+        candlestick_points: C,
+        histogram_id: SeriesId,
+        histogram_points: H,
+    ) -> Result<(), SeriesCollectionError>
+    where
+        C: IntoIterator<Item = CandlestickPoint>,
+        H: IntoIterator<Item = crate::histogram::HistogramPoint>,
+    {
+        let candlestick_index = self
+            .series
+            .iter()
+            .position(|entry| matches!(entry, ChartSeries::Candlestick(series) if series.id() == candlestick_id))
+            .ok_or(SeriesCollectionError::UnknownSeriesId(candlestick_id))?;
+        let histogram_index = self
+            .series
+            .iter()
+            .position(|entry| matches!(entry, ChartSeries::Histogram(series) if series.id() == histogram_id))
+            .ok_or(SeriesCollectionError::UnknownSeriesId(histogram_id))?;
+
+        let mut candlestick_replacement = match &self.series[candlestick_index] {
+            ChartSeries::Candlestick(series) => series.clone(),
+            ChartSeries::Histogram(_) => {
+                return Err(SeriesCollectionError::UnknownSeriesId(candlestick_id));
+            }
+        };
+        let mut histogram_replacement = match &self.series[histogram_index] {
+            ChartSeries::Histogram(series) => series.clone(),
+            ChartSeries::Candlestick(_) => {
+                return Err(SeriesCollectionError::UnknownSeriesId(histogram_id));
+            }
+        };
+
+        candlestick_replacement.replace_all(candlestick_points)?;
+        histogram_replacement.replace_all(histogram_points)?;
+
+        self.series[candlestick_index] = ChartSeries::Candlestick(candlestick_replacement);
+        self.series[histogram_index] = ChartSeries::Histogram(histogram_replacement);
+        self.rebuild_time_scale();
+        Ok(())
+    }
+
     pub fn replace_series_points<I>(
         &mut self,
         id: SeriesId,
@@ -499,6 +543,96 @@ mod tests {
             )
             .unwrap();
         series
+    }
+
+    #[test]
+    fn paired_replacement_replaces_both_series_and_rebuilds_shared_time_scale() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0), (60_000, 11.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(0, 100.0), (60_000, 110.0)]))
+            .unwrap();
+
+        collection
+            .replace_paired_points(
+                SeriesId::new(1),
+                [candle_point(120_000, 12.0), candle_point(180_000, 13.0)],
+                SeriesId::new(2),
+                [
+                    histogram_point(120_000, 120.0),
+                    histogram_point(180_000, 130.0),
+                ],
+            )
+            .unwrap();
+
+        assert_eq!(collection.time_scale().timestamps(), &[120_000, 180_000]);
+        match collection.series(SeriesId::new(1)).unwrap() {
+            ChartSeriesRef::Candlestick(series) => {
+                assert_eq!(series.points().len(), 2);
+                assert_eq!(series.points()[0].close(), 12.0);
+            }
+            ChartSeriesRef::Histogram(_) => panic!("unexpected series type"),
+        }
+        match collection.series(SeriesId::new(2)).unwrap() {
+            ChartSeriesRef::Histogram(series) => {
+                assert_eq!(series.points().len(), 2);
+                assert_eq!(series.points()[0].value(), 120.0);
+            }
+            ChartSeriesRef::Candlestick(_) => panic!("unexpected series type"),
+        }
+    }
+
+    #[test]
+    fn paired_replacement_is_atomic_when_histogram_contains_duplicate_timestamps() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(0, 100.0)]))
+            .unwrap();
+        let before = collection.clone();
+
+        assert_eq!(
+            collection.replace_paired_points(
+                SeriesId::new(1),
+                [candle_point(60_000, 11.0)],
+                SeriesId::new(2),
+                [
+                    histogram_point(60_000, 110.0),
+                    histogram_point(60_000, 120.0)
+                ],
+            ),
+            Err(SeriesCollectionError::Series(
+                SeriesError::DuplicateTimestamp(60_000)
+            ))
+        );
+        assert_eq!(collection, before);
+    }
+
+    #[test]
+    fn paired_replacement_rejects_wrong_series_types_without_mutation() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(0, 100.0)]))
+            .unwrap();
+        let before = collection.clone();
+
+        assert_eq!(
+            collection.replace_paired_points(
+                SeriesId::new(1),
+                [candle_point(60_000, 11.0)],
+                SeriesId::new(1),
+                [histogram_point(60_000, 110.0)],
+            ),
+            Err(SeriesCollectionError::UnknownSeriesId(SeriesId::new(1)))
+        );
+        assert_eq!(collection, before);
     }
 
     #[test]
