@@ -10,6 +10,10 @@ pub enum SeriesCollectionError {
         candlestick_timestamp_ms: i64,
         histogram_timestamp_ms: i64,
     },
+    MismatchedPairedSeriesTimestamps {
+        candlestick_timestamp_ms: Option<i64>,
+        histogram_timestamp_ms: Option<i64>,
+    },
     Series(SeriesError),
 }
 
@@ -306,6 +310,39 @@ impl SeriesCollection {
         candlestick_replacement.replace_all(candlestick_points)?;
         histogram_replacement.replace_all(histogram_points)?;
 
+        let candlestick_timestamps = candlestick_replacement
+            .points()
+            .iter()
+            .map(|point| point.timestamp_ms());
+        let histogram_timestamps = histogram_replacement
+            .points()
+            .iter()
+            .map(|point| point.timestamp_ms());
+        let mut paired_timestamps = candlestick_timestamps.zip(histogram_timestamps);
+        if let Some((candlestick_timestamp_ms, histogram_timestamp_ms)) =
+            paired_timestamps.find(|(candlestick, histogram)| candlestick != histogram)
+        {
+            return Err(SeriesCollectionError::MismatchedPairedSeriesTimestamps {
+                candlestick_timestamp_ms: Some(candlestick_timestamp_ms),
+                histogram_timestamp_ms: Some(histogram_timestamp_ms),
+            });
+        }
+
+        let candlestick_len = candlestick_replacement.len();
+        let histogram_len = histogram_replacement.len();
+        if candlestick_len != histogram_len {
+            return Err(SeriesCollectionError::MismatchedPairedSeriesTimestamps {
+                candlestick_timestamp_ms: candlestick_replacement
+                    .points()
+                    .get(histogram_len)
+                    .map(|point| point.timestamp_ms()),
+                histogram_timestamp_ms: histogram_replacement
+                    .points()
+                    .get(candlestick_len)
+                    .map(|point| point.timestamp_ms()),
+            });
+        }
+
         self.series[candlestick_index] = ChartSeries::Candlestick(candlestick_replacement);
         self.series[histogram_index] = ChartSeries::Histogram(histogram_replacement);
         self.rebuild_time_scale();
@@ -582,6 +619,49 @@ mod tests {
             }
             ChartSeriesRef::Candlestick(_) => panic!("unexpected series type"),
         }
+    }
+
+    #[test]
+    fn paired_replacement_rejects_misaligned_timestamps_and_lengths_without_mutation() {
+        let mut collection = SeriesCollection::new();
+        collection
+            .add_series(candlestick_series(1, &[(0, 10.0)]))
+            .unwrap();
+        collection
+            .add_histogram_series(histogram_series(2, &[(0, 100.0)]))
+            .unwrap();
+        let before = collection.clone();
+
+        assert_eq!(
+            collection.replace_paired_points(
+                SeriesId::new(1),
+                [candle_point(60_000, 11.0), candle_point(120_000, 12.0)],
+                SeriesId::new(2),
+                [
+                    histogram_point(60_000, 110.0),
+                    histogram_point(180_000, 130.0)
+                ],
+            ),
+            Err(SeriesCollectionError::MismatchedPairedSeriesTimestamps {
+                candlestick_timestamp_ms: Some(120_000),
+                histogram_timestamp_ms: Some(180_000),
+            })
+        );
+        assert_eq!(collection, before);
+
+        assert_eq!(
+            collection.replace_paired_points(
+                SeriesId::new(1),
+                [candle_point(60_000, 11.0), candle_point(120_000, 12.0)],
+                SeriesId::new(2),
+                [histogram_point(60_000, 110.0)],
+            ),
+            Err(SeriesCollectionError::MismatchedPairedSeriesTimestamps {
+                candlestick_timestamp_ms: Some(120_000),
+                histogram_timestamp_ms: None,
+            })
+        );
+        assert_eq!(collection, before);
     }
 
     #[test]
