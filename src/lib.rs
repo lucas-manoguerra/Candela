@@ -1,5 +1,6 @@
 pub mod layout;
 
 pub mod series;
+pub mod series_collection;
 pub mod time_point;
 pub mod time_scale;
