@@ -1,4 +1,5 @@
 pub mod histogram;
+pub mod horizontal_viewport;
 pub mod layout;
 pub mod logical_range;
 
