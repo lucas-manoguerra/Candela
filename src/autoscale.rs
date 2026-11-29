@@ -110,22 +110,20 @@ fn calculate_range_for_series<'a>(
         return Ok(AutoscaleResult::Empty);
     };
 
-    let first_index = *indices.start();
-    let last_index = *indices.end();
+    let timestamps = collection.time_scale().timestamps();
+    let first_timestamp = timestamps[*indices.start()];
+    let last_timestamp = timestamps[*indices.end()];
     let mut bounds: Option<(f64, f64)> = None;
 
     for series in series {
         match series {
             ChartSeriesRef::Candlestick(series) => {
-                for point in series.points() {
-                    if !is_in_logical_range(
-                        collection,
-                        point.timestamp_ms(),
-                        first_index,
-                        last_index,
-                    ) {
-                        continue;
-                    }
+                let points = series.points();
+                let first_point =
+                    points.partition_point(|point| point.timestamp_ms() < first_timestamp);
+                let after_last_point =
+                    points.partition_point(|point| point.timestamp_ms() <= last_timestamp);
+                for point in &points[first_point..after_last_point] {
                     let (min, max) = match candlestick_mode {
                         CandlestickAutoscaleMode::HighLow => (point.low(), point.high()),
                         CandlestickAutoscaleMode::Close => (point.close(), point.close()),
@@ -134,15 +132,12 @@ fn calculate_range_for_series<'a>(
                 }
             }
             ChartSeriesRef::Histogram(series) => {
-                for point in series.points() {
-                    if !is_in_logical_range(
-                        collection,
-                        point.timestamp_ms(),
-                        first_index,
-                        last_index,
-                    ) {
-                        continue;
-                    }
+                let points = series.points();
+                let first_point =
+                    points.partition_point(|point| point.timestamp_ms() < first_timestamp);
+                let after_last_point =
+                    points.partition_point(|point| point.timestamp_ms() <= last_timestamp);
+                for point in &points[first_point..after_last_point] {
                     include_value(&mut bounds, point.value(), point.value());
                     if let Some(baseline) = histogram_baseline {
                         include_value(&mut bounds, baseline, baseline);
@@ -161,18 +156,6 @@ fn calculate_range_for_series<'a>(
     }
 
     Ok(AutoscaleResult::Range(PriceScaleRange::new(min, max)?))
-}
-
-fn is_in_logical_range(
-    collection: &SeriesCollection,
-    timestamp_ms: i64,
-    first_index: usize,
-    last_index: usize,
-) -> bool {
-    collection
-        .time_scale()
-        .logical_index(timestamp_ms)
-        .is_some_and(|index| (first_index..=last_index).contains(&index))
 }
 
 fn include_value(bounds: &mut Option<(f64, f64)>, min: f64, max: f64) {
