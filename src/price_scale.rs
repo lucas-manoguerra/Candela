@@ -11,6 +11,47 @@ impl PriceScaleId {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PriceScaleType {
+    #[default]
+    Linear,
+    Logarithmic,
+    Percentage,
+}
+
+impl PriceScaleType {
+    pub fn to_scale_value(self, price: f64, percentage_base: Option<f64>) -> Option<f64> {
+        if !price.is_finite() {
+            return None;
+        }
+        let value = match self {
+            Self::Linear => price,
+            Self::Logarithmic if price > 0.0 => price.ln(),
+            Self::Logarithmic => return None,
+            Self::Percentage => {
+                let base = percentage_base.filter(|base| base.is_finite() && *base > 0.0)?;
+                (price / base - 1.0) * 100.0
+            }
+        };
+        value.is_finite().then_some(value)
+    }
+
+    pub fn from_scale_value(self, value: f64, percentage_base: Option<f64>) -> Option<f64> {
+        if !value.is_finite() {
+            return None;
+        }
+        let price = match self {
+            Self::Linear => value,
+            Self::Logarithmic => value.exp(),
+            Self::Percentage => {
+                let base = percentage_base.filter(|base| base.is_finite() && *base > 0.0)?;
+                base * (1.0 + value / 100.0)
+            }
+        };
+        (price.is_finite() && (self != Self::Logarithmic || price > 0.0)).then_some(price)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PriceScaleMode {
     #[default]
@@ -457,5 +498,56 @@ mod tests {
         assert_eq!(left.side(), PriceScaleSide::Left);
         assert!(!right.inverted());
         assert_eq!(right.side(), PriceScaleSide::Right);
+    }
+
+    #[test]
+    fn linear_logarithmic_and_percentage_types_round_trip() {
+        for price in [0.01, 1.0, 42.5, 100.0, 1_000_000.0] {
+            let value = PriceScaleType::Linear.to_scale_value(price, None).unwrap();
+            assert_eq!(
+                PriceScaleType::Linear.from_scale_value(value, None),
+                Some(price)
+            );
+
+            let value = PriceScaleType::Logarithmic
+                .to_scale_value(price, None)
+                .unwrap();
+            let restored = PriceScaleType::Logarithmic
+                .from_scale_value(value, None)
+                .unwrap();
+            assert!((restored - price).abs() <= price.abs() * 1e-12);
+
+            let value = PriceScaleType::Percentage
+                .to_scale_value(price, Some(100.0))
+                .unwrap();
+            let restored = PriceScaleType::Percentage
+                .from_scale_value(value, Some(100.0))
+                .unwrap();
+            assert!((restored - price).abs() <= 1e-10);
+        }
+    }
+
+    #[test]
+    fn scale_type_rejects_invalid_prices_bases_and_overflow() {
+        assert_eq!(PriceScaleType::Linear.to_scale_value(f64::NAN, None), None);
+        assert_eq!(PriceScaleType::Logarithmic.to_scale_value(0.0, None), None);
+        assert_eq!(PriceScaleType::Logarithmic.to_scale_value(-1.0, None), None);
+        assert_eq!(PriceScaleType::Percentage.to_scale_value(100.0, None), None);
+        assert_eq!(
+            PriceScaleType::Percentage.to_scale_value(100.0, Some(0.0)),
+            None
+        );
+        assert_eq!(
+            PriceScaleType::Percentage.to_scale_value(100.0, Some(f64::INFINITY)),
+            None
+        );
+        assert_eq!(
+            PriceScaleType::Logarithmic.from_scale_value(f64::MAX, None),
+            None
+        );
+        assert_eq!(
+            PriceScaleType::Linear.from_scale_value(f64::INFINITY, None),
+            None
+        );
     }
 }
