@@ -1,3 +1,4 @@
+pub mod autoscale;
 pub mod histogram;
 pub mod horizontal_viewport;
 pub mod layout;
