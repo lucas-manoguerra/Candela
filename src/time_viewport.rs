@@ -1,4 +1,5 @@
 use crate::logical_range::LogicalRange;
+use crate::time_scale::TimeScale;
 
 const DEFAULT_MIN_ZOOM: f64 = 0.1;
 const DEFAULT_MAX_ZOOM: f64 = 10.0;
@@ -120,6 +121,40 @@ impl TimeViewport {
         )
     }
 
+    pub fn time_to_screen(
+        &self,
+        timestamp_ms: i64,
+        time_scale: &TimeScale,
+        screen_width: f64,
+    ) -> Option<f64> {
+        if !screen_width.is_finite() || screen_width <= 0.0 {
+            return None;
+        }
+        let logical_index = time_scale.time_to_logical(timestamp_ms)?;
+        let coordinate = self.logical_to_screen(logical_index, screen_width);
+        coordinate.is_finite().then_some(coordinate)
+    }
+
+    pub fn screen_to_time(
+        &self,
+        screen_x: f64,
+        screen_width: f64,
+        time_scale: &TimeScale,
+    ) -> Option<i64> {
+        if !screen_x.is_finite() || !screen_width.is_finite() || screen_width <= 0.0 {
+            return None;
+        }
+        time_scale.logical_to_time(self.screen_to_logical(screen_x, screen_width))
+    }
+
+    pub fn visible_time_range(
+        &self,
+        screen_width: f64,
+        time_scale: &TimeScale,
+    ) -> Option<(i64, i64)> {
+        self.visible_range(screen_width)?.to_time_range(time_scale)
+    }
+
     pub fn fit_logical_range(&mut self, first: f64, last: f64, screen_width: f64) -> bool {
         if !first.is_finite()
             || !last.is_finite()
@@ -228,6 +263,48 @@ mod tests {
         let spacing = viewport.spacing();
         assert_eq!(viewport.screen_to_logical(400.0, 800.0), center);
         assert_eq!(viewport.spacing(), spacing);
+    }
+
+    #[test]
+    fn time_and_screen_coordinates_round_trip_through_shared_time_scale() {
+        let mut time_scale = TimeScale::new();
+        time_scale.rebuild([0, 60_000, 3_600_000, 3_660_000]);
+        let mut viewport = TimeViewport::new();
+        viewport.set_zoom(2.0);
+        viewport.center_on_logical(1.5);
+
+        let screen = viewport
+            .time_to_screen(1_830_000, &time_scale, 800.0)
+            .unwrap();
+        assert!((screen - 400.0).abs() < 1e-10);
+        assert_eq!(
+            viewport.screen_to_time(screen, 800.0, &time_scale),
+            Some(1_830_000)
+        );
+    }
+
+    #[test]
+    fn temporal_coordinate_conversion_does_not_extrapolate_outside_data() {
+        let mut time_scale = TimeScale::new();
+        time_scale.rebuild([10, 20, 30]);
+        let viewport = TimeViewport::new();
+
+        assert_eq!(viewport.time_to_screen(9, &time_scale, 800.0), None);
+        assert_eq!(viewport.time_to_screen(31, &time_scale, 800.0), None);
+        assert_eq!(viewport.screen_to_time(0.0, 800.0, &time_scale), None);
+    }
+
+    #[test]
+    fn visible_time_range_clips_logical_view_to_available_timestamps() {
+        let mut time_scale = TimeScale::new();
+        time_scale.rebuild([0, 60_000, 3_600_000, 3_660_000]);
+        let mut viewport = TimeViewport::new();
+        viewport.set_zoom(10.0);
+
+        assert_eq!(
+            viewport.visible_time_range(800.0, &time_scale),
+            Some((0, 3_600_000))
+        );
     }
 
     #[test]
