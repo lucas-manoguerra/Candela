@@ -1,5 +1,6 @@
 pub mod histogram;
 pub mod layout;
+pub mod logical_range;
 
 pub mod series;
 pub mod series_collection;
