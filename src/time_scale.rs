@@ -69,8 +69,27 @@ impl TimeScale {
         let clipped_start = start_time_ms.max(first);
         let clipped_end = end_time_ms.min(last);
         Some((
-            self.time_to_logical(clipped_start)?,
-            self.time_to_logical(clipped_end)?,
+            self.time_to_logical_nearest(clipped_start)?,
+            self.time_to_logical_nearest(clipped_end)?,
+        ))
+    }
+
+    pub fn interpolated_time_range_to_logical_range(
+        &self,
+        start_time_ms: i64,
+        end_time_ms: i64,
+    ) -> Option<(f64, f64)> {
+        let first = *self.timestamps_ms.first()?;
+        let last = *self.timestamps_ms.last()?;
+        if start_time_ms > end_time_ms || end_time_ms < first || start_time_ms > last {
+            return None;
+        }
+
+        let clipped_start = start_time_ms.max(first);
+        let clipped_end = end_time_ms.min(last);
+        Some((
+            self.interpolate_time_to_logical(clipped_start)?,
+            self.interpolate_time_to_logical(clipped_end)?,
         ))
     }
 
@@ -97,7 +116,7 @@ impl TimeScale {
         }
     }
 
-    pub fn logical_range_to_time_range(
+    pub fn interpolated_logical_range_to_time_range(
         &self,
         first_logical: f64,
         last_logical: f64,
@@ -107,12 +126,31 @@ impl TimeScale {
         }
 
         Some((
-            self.logical_to_time(first_logical)?,
-            self.logical_to_time(last_logical)?,
+            self.interpolate_logical_to_time(first_logical)?,
+            self.interpolate_logical_to_time(last_logical)?,
         ))
     }
 
     pub fn time_to_logical(&self, timestamp_ms: i64) -> Option<f64> {
+        self.logical_index(timestamp_ms).map(|index| index as f64)
+    }
+
+    pub fn time_to_logical_nearest(&self, timestamp_ms: i64) -> Option<f64> {
+        let first = *self.timestamps_ms.first()?;
+        let last = *self.timestamps_ms.last()?;
+        if timestamp_ms <= first {
+            return Some(0.0);
+        }
+        if timestamp_ms >= last {
+            return Some((self.timestamps_ms.len() - 1) as f64);
+        }
+        let index = self
+            .timestamps_ms
+            .partition_point(|time| *time < timestamp_ms);
+        Some(index as f64)
+    }
+
+    pub fn interpolate_time_to_logical(&self, timestamp_ms: i64) -> Option<f64> {
         if self.timestamps_ms.is_empty() {
             return None;
         }
@@ -136,7 +174,18 @@ impl TimeScale {
         }
     }
 
-    pub fn logical_to_time(&self, logical_index: f64) -> Option<i64> {
+    pub fn logical_to_time_point(&self, logical_index: f64) -> Option<i64> {
+        if !logical_index.is_finite()
+            || logical_index.fract() != 0.0
+            || logical_index < 0.0
+            || logical_index >= self.timestamps_ms.len() as f64
+        {
+            return None;
+        }
+        Some(self.timestamps_ms[logical_index as usize])
+    }
+
+    pub fn interpolate_logical_to_time(&self, logical_index: f64) -> Option<i64> {
         if self.timestamps_ms.is_empty()
             || !logical_index.is_finite()
             || logical_index < 0.0
@@ -311,23 +360,33 @@ mod tests {
     }
 
     #[test]
-    fn converts_time_to_logical_index_across_irregular_intervals() {
+    fn nearest_time_lookup_selects_the_next_point_and_clips_to_edges() {
+        let scale = scale();
+        assert_eq!(scale.time_to_logical_nearest(-1), Some(0.0));
+        assert_eq!(scale.time_to_logical_nearest(1_830_000), Some(2.0));
+        assert_eq!(scale.time_to_logical_nearest(3_660_001), Some(3.0));
+        assert_eq!(TimeScale::new().time_to_logical_nearest(10), None);
+    }
+
+    #[test]
+    fn exact_time_to_logical_rejects_timestamps_between_scale_points() {
         let scale = scale();
         assert_eq!(scale.time_to_logical(0), Some(0.0));
         assert_eq!(scale.time_to_logical(60_000), Some(1.0));
-        assert_eq!(scale.time_to_logical(1_830_000), Some(1.5));
+        assert_eq!(scale.time_to_logical(1_830_000), None);
+        assert_eq!(scale.interpolate_time_to_logical(1_830_000), Some(1.5));
         assert_eq!(scale.time_to_logical(-1), None);
         assert_eq!(scale.time_to_logical(3_660_001), None);
     }
 
     #[test]
-    fn converts_fractional_logical_index_back_to_time() {
+    fn interpolates_fractional_logical_positions_without_claiming_a_data_point() {
         let scale = scale();
-        assert_eq!(scale.logical_to_time(0.0), Some(0));
-        assert_eq!(scale.logical_to_time(1.5), Some(1_830_000));
-        assert_eq!(scale.logical_to_time(3.0), Some(3_660_000));
-        assert_eq!(scale.logical_to_time(4.0), None);
-        assert_eq!(scale.logical_to_time(f64::NAN), None);
+        assert_eq!(scale.interpolate_logical_to_time(0.0), Some(0));
+        assert_eq!(scale.interpolate_logical_to_time(1.5), Some(1_830_000));
+        assert_eq!(scale.interpolate_logical_to_time(3.0), Some(3_660_000));
+        assert_eq!(scale.interpolate_logical_to_time(4.0), None);
+        assert_eq!(scale.interpolate_logical_to_time(f64::NAN), None);
     }
 
     #[test]
@@ -342,13 +401,17 @@ mod tests {
     }
 
     #[test]
-    fn temporal_ranges_map_to_interpolated_and_existing_logical_positions() {
+    fn temporal_ranges_snap_to_existing_points_and_keep_interpolation_explicit() {
         let mut scale = TimeScale::new();
         scale.rebuild([10, 15, 20, 30, 45, 60]);
 
         let (first, last) = scale.time_range_to_logical_range(16, 46).unwrap();
-        assert!((first - 1.2).abs() < 1e-12);
-        assert!((last - (4.0 + 1.0 / 15.0)).abs() < 1e-12);
+        assert_eq!((first, last), (2.0, 5.0));
+        let (interpolated_first, interpolated_last) = scale
+            .interpolated_time_range_to_logical_range(16, 46)
+            .unwrap();
+        assert!((interpolated_first - 1.2).abs() < 1e-12);
+        assert!((interpolated_last - (4.0 + 1.0 / 15.0)).abs() < 1e-12);
         assert_eq!(scale.indices_in_time_range(16, 46), Some(2..=4));
         assert_eq!(scale.time_range_to_logical_range(-10, 15), Some((0.0, 1.0)));
         assert_eq!(scale.indices_in_time_range(31, 44), None);
@@ -363,11 +426,17 @@ mod tests {
     fn logical_ranges_round_trip_to_irregular_timestamps() {
         let scale = scale();
         assert_eq!(
-            scale.logical_range_to_time_range(0.5, 2.5),
+            scale.interpolated_logical_range_to_time_range(0.5, 2.5),
             Some((30_000, 3_630_000))
         );
-        assert_eq!(scale.logical_range_to_time_range(2.5, 1.5), None);
-        assert_eq!(scale.logical_range_to_time_range(f64::NAN, 1.0), None);
+        assert_eq!(
+            scale.interpolated_logical_range_to_time_range(2.5, 1.5),
+            None
+        );
+        assert_eq!(
+            scale.interpolated_logical_range_to_time_range(f64::NAN, 1.0),
+            None
+        );
     }
 
     #[test]
@@ -392,7 +461,7 @@ mod tests {
                     Some(expected_index as f64)
                 );
                 proptest::prop_assert_eq!(
-                    scale.logical_to_time(expected_index as f64),
+                    scale.logical_to_time_point(expected_index as f64),
                     Some(*timestamp)
                 );
             }
