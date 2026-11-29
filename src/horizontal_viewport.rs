@@ -11,6 +11,7 @@ pub struct HorizontalViewport {
     right_offset: f64,
     min_bar_spacing: f64,
     max_bar_spacing: f64,
+    lock_visible_time_range_on_resize: bool,
 }
 
 impl HorizontalViewport {
@@ -20,6 +21,7 @@ impl HorizontalViewport {
             right_offset: 0.0,
             min_bar_spacing: MIN_BAR_SPACING,
             max_bar_spacing: MAX_BAR_SPACING,
+            lock_visible_time_range_on_resize: false,
         }
     }
 
@@ -37,6 +39,24 @@ impl HorizontalViewport {
 
     pub fn max_bar_spacing(&self) -> f64 {
         self.max_bar_spacing
+    }
+
+    pub fn lock_visible_time_range_on_resize(&self) -> bool {
+        self.lock_visible_time_range_on_resize
+    }
+
+    pub fn set_lock_visible_time_range_on_resize(&mut self, enabled: bool) {
+        self.lock_visible_time_range_on_resize = enabled;
+    }
+
+    pub fn resize_on_container_change(
+        &mut self,
+        previous_width: f64,
+        next_width: f64,
+        last_logical_index: Option<usize>,
+    ) -> bool {
+        self.lock_visible_time_range_on_resize
+            && self.resize_preserving_visible_range(previous_width, next_width, last_logical_index)
     }
 
     pub fn set_bar_spacing_limits(&mut self, min: f64, max: f64) -> bool {
@@ -406,6 +426,38 @@ mod tests {
             .unwrap();
         assert_eq!(viewport.bar_spacing(), spacing);
         assert!((after - before - 400.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn resize_policy_is_disabled_by_default_and_does_not_change_viewport() {
+        let mut viewport = HorizontalViewport::new();
+        viewport.set_bar_spacing(10.0);
+        viewport.set_right_offset(2.5);
+        let before = viewport;
+
+        assert!(!viewport.lock_visible_time_range_on_resize());
+        assert!(!viewport.resize_on_container_change(800.0, 1_200.0, Some(99)));
+        assert_eq!(viewport, before);
+    }
+
+    #[test]
+    fn enabled_resize_policy_preserves_visible_range_and_survives_reset() {
+        let mut viewport = HorizontalViewport::new();
+        viewport.set_bar_spacing(10.0);
+        viewport.set_right_offset(2.5);
+        viewport.set_lock_visible_time_range_on_resize(true);
+        let before = viewport.visible_range(Some(99), 800.0).unwrap();
+
+        assert!(viewport.resize_on_container_change(800.0, 1_200.0, Some(99)));
+
+        let after = viewport.visible_range(Some(99), 1_200.0).unwrap();
+        assert!((before.from() - after.from()).abs() < 1e-10);
+        assert!((before.to() - after.to()).abs() < 1e-10);
+        assert!(viewport.lock_visible_time_range_on_resize());
+
+        viewport.reset();
+
+        assert!(viewport.lock_visible_time_range_on_resize());
     }
 
     #[test]
