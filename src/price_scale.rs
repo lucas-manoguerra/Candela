@@ -89,6 +89,7 @@ pub struct PriceScale {
     mode: PriceScaleMode,
     side: PriceScaleSide,
     range: PriceScaleRange,
+    explicit_range: bool,
     percentage_base: Option<f64>,
     top_margin: f64,
     bottom_margin: f64,
@@ -105,6 +106,7 @@ impl PriceScale {
             mode: PriceScaleMode::Linear,
             side: PriceScaleSide::Right,
             range: PriceScaleRange { min: 0.0, max: 1.0 },
+            explicit_range: false,
             percentage_base: None,
             top_margin: Self::DEFAULT_MARGIN,
             bottom_margin: Self::DEFAULT_MARGIN,
@@ -154,6 +156,34 @@ impl PriceScale {
 
     pub fn set_range(&mut self, range: PriceScaleRange) {
         self.range = range;
+        self.explicit_range = true;
+    }
+
+    pub const fn has_explicit_range(&self) -> bool {
+        self.explicit_range
+    }
+
+    pub fn clear_explicit_range(&mut self) {
+        self.explicit_range = false;
+    }
+
+    pub fn apply_autoscale_range(
+        &mut self,
+        price_range: PriceScaleRange,
+    ) -> Result<bool, PriceScaleError> {
+        if self.explicit_range {
+            return Ok(false);
+        }
+
+        let min = self
+            .to_scale_value(price_range.min())
+            .ok_or(PriceScaleError::InvalidRange)?;
+        let max = self
+            .to_scale_value(price_range.max())
+            .ok_or(PriceScaleError::InvalidRange)?;
+        let range = PriceScaleRange::new(min, max).map_err(|_| PriceScaleError::InvalidRange)?;
+        self.range = range;
+        Ok(true)
     }
 
     pub fn set_percentage_base(&mut self, base: f64) -> Result<(), PriceScaleError> {
@@ -365,6 +395,52 @@ mod tests {
         let mut extreme = PriceScale::new(PriceScaleId::new(3));
         extreme.set_range(PriceScaleRange::new(-f64::MAX, f64::MAX).unwrap());
         assert_eq!(extreme.price_to_coordinate(0.0, 0.0, 100.0), None);
+    }
+
+    #[test]
+    fn autoscale_transforms_price_bounds_into_the_active_scale_domain() {
+        let mut scale = PriceScale::new(PriceScaleId::new(1));
+        let price_range = PriceScaleRange::new(90.0, 110.0).unwrap();
+        assert!(scale.apply_autoscale_range(price_range).unwrap());
+        assert_eq!(scale.range(), price_range);
+
+        scale.set_percentage_base(100.0).unwrap();
+        scale.set_mode(PriceScaleMode::Percentage).unwrap();
+        assert!(scale.apply_autoscale_range(price_range).unwrap());
+        assert!((scale.range().min() - (-10.0)).abs() <= 1e-12);
+        assert!((scale.range().max() - 10.0).abs() <= 1e-12);
+    }
+
+    #[test]
+    fn explicit_range_takes_precedence_until_cleared() {
+        let mut scale = PriceScale::new(PriceScaleId::new(1));
+        let explicit = PriceScaleRange::new(95.0, 105.0).unwrap();
+        let automatic = PriceScaleRange::new(80.0, 120.0).unwrap();
+
+        scale.set_range(explicit);
+        assert!(scale.has_explicit_range());
+        assert!(!scale.apply_autoscale_range(automatic).unwrap());
+        assert_eq!(scale.range(), explicit);
+
+        scale.clear_explicit_range();
+        assert!(!scale.has_explicit_range());
+        assert!(scale.apply_autoscale_range(automatic).unwrap());
+        assert_eq!(scale.range(), automatic);
+    }
+
+    #[test]
+    fn autoscale_rejects_invalid_transformed_ranges_without_mutating_state() {
+        let mut scale = PriceScale::new(PriceScaleId::new(1));
+        scale.set_percentage_base(f64::MIN_POSITIVE).unwrap();
+        scale.set_mode(PriceScaleMode::Percentage).unwrap();
+        let previous = scale.range();
+        let price_range = PriceScaleRange::new(-f64::MAX, f64::MAX).unwrap();
+
+        assert_eq!(
+            scale.apply_autoscale_range(price_range),
+            Err(PriceScaleError::InvalidRange)
+        );
+        assert_eq!(scale.range(), previous);
     }
 
     #[test]
