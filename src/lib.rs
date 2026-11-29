@@ -14,5 +14,6 @@ pub mod scene;
 
 pub mod series;
 pub mod series_collection;
+pub mod series_rendering;
 pub mod time_point;
 pub mod time_scale;
