@@ -2,6 +2,7 @@ pub mod autoscale;
 pub mod chart_model;
 pub mod coordinates;
 pub mod histogram;
+pub mod hit_testing;
 pub mod horizontal_viewport;
 pub mod interaction;
 pub mod layout;
