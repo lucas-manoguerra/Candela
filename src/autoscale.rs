@@ -48,6 +48,22 @@ pub fn calculate_visible_price_range(
     )
 }
 
+pub fn calculate_visible_candlestick_price_range(
+    collection: &SeriesCollection,
+    visible_range: LogicalRange,
+    candlestick_mode: CandlestickAutoscaleMode,
+) -> Result<AutoscaleResult, AutoscaleError> {
+    calculate_range_for_series(
+        collection,
+        collection
+            .iter()
+            .filter(|series| matches!(series, ChartSeriesRef::Candlestick(_))),
+        visible_range,
+        candlestick_mode,
+        None,
+    )
+}
+
 pub fn calculate_visible_price_range_for_chart_model(
     model: &ChartModel,
     scale_id: PriceScaleId,
@@ -209,6 +225,32 @@ mod tests {
             ),
             Ok(AutoscaleResult::Range(
                 PriceScaleRange::new(90.0, 130.0).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn candlestick_only_autoscale_ignores_histogram_values() {
+        let mut candles = CandlestickSeries::new(SeriesId::new(1));
+        candles
+            .replace_all([candle(0, 100.0, 110.0, 90.0, 105.0)])
+            .unwrap();
+        let mut histogram_series = HistogramSeries::new(SeriesId::new(2));
+        histogram_series
+            .replace_all([histogram(0, 10_000.0)])
+            .unwrap();
+        let mut collection = SeriesCollection::new();
+        collection.add_series(candles).unwrap();
+        collection.add_histogram_series(histogram_series).unwrap();
+
+        assert_eq!(
+            calculate_visible_candlestick_price_range(
+                &collection,
+                LogicalRange::new(0.0, 0.0).unwrap(),
+                CandlestickAutoscaleMode::HighLow,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(90.0, 110.0).unwrap()
             ))
         );
     }
