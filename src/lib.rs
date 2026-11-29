@@ -9,6 +9,7 @@ pub mod layout;
 pub mod logical_range;
 pub mod price_scale;
 pub mod price_scale_collection;
+pub mod rendering;
 
 pub mod series;
 pub mod series_collection;
