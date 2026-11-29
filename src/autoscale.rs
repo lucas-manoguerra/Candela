@@ -1,5 +1,7 @@
 use crate::logical_range::LogicalRange;
-use crate::price_scale::{PriceScaleRange, PriceScaleRangeError};
+use crate::price_scale::{PriceScaleId, PriceScaleRange, PriceScaleRangeError};
+use crate::price_scale_collection::PriceScaleCollection;
+use crate::series::SeriesId;
 use crate::series_collection::{ChartSeriesRef, SeriesCollection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -20,6 +22,8 @@ pub enum AutoscaleError {
     NonFiniteHistogramBaseline,
     RangeOverflow,
     InvalidRange(PriceScaleRangeError),
+    UnknownPriceScaleId(PriceScaleId),
+    UnknownAssignedSeries(SeriesId),
 }
 
 impl From<PriceScaleRangeError> for AutoscaleError {
@@ -30,6 +34,52 @@ impl From<PriceScaleRangeError> for AutoscaleError {
 
 pub fn calculate_visible_price_range(
     collection: &SeriesCollection,
+    visible_range: LogicalRange,
+    candlestick_mode: CandlestickAutoscaleMode,
+    histogram_baseline: Option<f64>,
+) -> Result<AutoscaleResult, AutoscaleError> {
+    calculate_range_for_series(
+        collection,
+        collection.iter(),
+        visible_range,
+        candlestick_mode,
+        histogram_baseline,
+    )
+}
+
+pub fn calculate_visible_price_range_for_scale(
+    series_collection: &SeriesCollection,
+    price_scales: &PriceScaleCollection,
+    scale_id: PriceScaleId,
+    visible_range: LogicalRange,
+    candlestick_mode: CandlestickAutoscaleMode,
+    histogram_baseline: Option<f64>,
+) -> Result<AutoscaleResult, AutoscaleError> {
+    if price_scales.scale(scale_id).is_none() {
+        return Err(AutoscaleError::UnknownPriceScaleId(scale_id));
+    }
+
+    let assigned_series = price_scales
+        .series_for_scale(scale_id)
+        .map(|series_id| {
+            series_collection
+                .series(series_id)
+                .ok_or(AutoscaleError::UnknownAssignedSeries(series_id))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    calculate_range_for_series(
+        series_collection,
+        assigned_series,
+        visible_range,
+        candlestick_mode,
+        histogram_baseline,
+    )
+}
+
+fn calculate_range_for_series<'a>(
+    collection: &SeriesCollection,
+    series: impl IntoIterator<Item = ChartSeriesRef<'a>>,
     visible_range: LogicalRange,
     candlestick_mode: CandlestickAutoscaleMode,
     histogram_baseline: Option<f64>,
@@ -46,7 +96,7 @@ pub fn calculate_visible_price_range(
     let last_index = *indices.end();
     let mut bounds: Option<(f64, f64)> = None;
 
-    for series in collection.iter() {
+    for series in series {
         match series {
             ChartSeriesRef::Candlestick(series) => {
                 for point in series.points() {
@@ -307,6 +357,155 @@ mod tests {
                 None
             ),
             Err(AutoscaleError::RangeOverflow)
+        );
+    }
+
+    #[test]
+    fn scale_autoscale_ignores_series_assigned_to_other_scales() {
+        let mut candles = CandlestickSeries::new(SeriesId::new(1));
+        candles
+            .replace_all([candle(0, 100.0, 120.0, 90.0, 110.0)])
+            .unwrap();
+        let mut histogram_series = HistogramSeries::new(SeriesId::new(2));
+        histogram_series.replace_all([histogram(0, 5.0)]).unwrap();
+        let mut series = SeriesCollection::new();
+        series.add_series(candles).unwrap();
+        series.add_histogram_series(histogram_series).unwrap();
+
+        let mut scales = PriceScaleCollection::new();
+        scales
+            .add_scale(crate::price_scale::PriceScale::new(PriceScaleId::new(10)))
+            .unwrap();
+        scales
+            .add_scale(crate::price_scale::PriceScale::new(PriceScaleId::new(20)))
+            .unwrap();
+        scales
+            .assign_series(SeriesId::new(1), PriceScaleId::new(10))
+            .unwrap();
+        scales
+            .assign_series(SeriesId::new(2), PriceScaleId::new(20))
+            .unwrap();
+
+        assert_eq!(
+            calculate_visible_price_range_for_scale(
+                &series,
+                &scales,
+                PriceScaleId::new(10),
+                LogicalRange::new(0.0, 0.0).unwrap(),
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(90.0, 120.0).unwrap()
+            ))
+        );
+        assert_eq!(
+            calculate_visible_price_range_for_scale(
+                &series,
+                &scales,
+                PriceScaleId::new(20),
+                LogicalRange::new(0.0, 0.0).unwrap(),
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(5.0, 5.0).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn scale_autoscale_combines_only_series_sharing_that_scale() {
+        let mut candles = CandlestickSeries::new(SeriesId::new(1));
+        candles
+            .replace_all([candle(0, 100.0, 120.0, 90.0, 110.0)])
+            .unwrap();
+        let mut histogram_series = HistogramSeries::new(SeriesId::new(2));
+        histogram_series.replace_all([histogram(0, 5.0)]).unwrap();
+        let mut series = SeriesCollection::new();
+        series.add_series(candles).unwrap();
+        series.add_histogram_series(histogram_series).unwrap();
+
+        let mut scales = PriceScaleCollection::new();
+        scales
+            .add_scale(crate::price_scale::PriceScale::new(PriceScaleId::new(10)))
+            .unwrap();
+        scales
+            .assign_series(SeriesId::new(1), PriceScaleId::new(10))
+            .unwrap();
+        scales
+            .assign_series(SeriesId::new(2), PriceScaleId::new(10))
+            .unwrap();
+
+        assert_eq!(
+            calculate_visible_price_range_for_scale(
+                &series,
+                &scales,
+                PriceScaleId::new(10),
+                LogicalRange::new(0.0, 0.0).unwrap(),
+                CandlestickAutoscaleMode::HighLow,
+                Some(0.0),
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(0.0, 120.0).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn scale_autoscale_reports_unknown_scale_and_stale_series_assignments() {
+        let series = collection_with_candles(vec![candle(0, 10.0, 11.0, 9.0, 10.0)]);
+        let mut scales = PriceScaleCollection::new();
+        scales
+            .add_scale(crate::price_scale::PriceScale::new(PriceScaleId::new(10)))
+            .unwrap();
+
+        assert_eq!(
+            calculate_visible_price_range_for_scale(
+                &series,
+                &scales,
+                PriceScaleId::new(20),
+                LogicalRange::new(0.0, 0.0).unwrap(),
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Err(AutoscaleError::UnknownPriceScaleId(PriceScaleId::new(20)))
+        );
+
+        scales
+            .assign_series(SeriesId::new(99), PriceScaleId::new(10))
+            .unwrap();
+        assert_eq!(
+            calculate_visible_price_range_for_scale(
+                &series,
+                &scales,
+                PriceScaleId::new(10),
+                LogicalRange::new(0.0, 0.0).unwrap(),
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Err(AutoscaleError::UnknownAssignedSeries(SeriesId::new(99)))
+        );
+    }
+
+    #[test]
+    fn scale_without_assignments_returns_empty() {
+        let series = collection_with_candles(vec![candle(0, 10.0, 11.0, 9.0, 10.0)]);
+        let mut scales = PriceScaleCollection::new();
+        scales
+            .add_scale(crate::price_scale::PriceScale::new(PriceScaleId::new(10)))
+            .unwrap();
+
+        assert_eq!(
+            calculate_visible_price_range_for_scale(
+                &series,
+                &scales,
+                PriceScaleId::new(10),
+                LogicalRange::new(0.0, 0.0).unwrap(),
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Empty)
         );
     }
 
