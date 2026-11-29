@@ -111,6 +111,68 @@ impl HorizontalViewport {
         LogicalRange::new(from, to)
     }
 
+    pub fn resize_preserving_visible_range(
+        &mut self,
+        previous_width: f64,
+        next_width: f64,
+        last_logical_index: Option<usize>,
+    ) -> bool {
+        if last_logical_index.is_none()
+            || !Self::valid_width(previous_width)
+            || !Self::valid_width(next_width)
+        {
+            return false;
+        }
+        let requested_spacing = self.bar_spacing * next_width / previous_width;
+        if !requested_spacing.is_finite() {
+            return false;
+        }
+        let next_spacing = requested_spacing.clamp(self.min_bar_spacing, self.max_bar_spacing);
+        let last = last_logical_index.unwrap_or_default() as f64;
+        let visible_center =
+            last + self.right_offset - previous_width / (2.0 * self.bar_spacing) + 0.5;
+        let next_right_offset = visible_center - last + next_width / (2.0 * next_spacing) - 0.5;
+        if !next_right_offset.is_finite()
+            || (next_spacing == self.bar_spacing && next_right_offset == self.right_offset)
+        {
+            return false;
+        }
+        self.bar_spacing = next_spacing;
+        self.right_offset = next_right_offset;
+        true
+    }
+
+    pub fn clamp_pan_to_data(
+        &mut self,
+        last_logical_index: Option<usize>,
+        width: f64,
+        margin_ratio: f64,
+    ) -> bool {
+        let Some(last) = last_logical_index else {
+            return false;
+        };
+        if !Self::valid_width(width)
+            || !margin_ratio.is_finite()
+            || !(0.0..0.5).contains(&margin_ratio)
+        {
+            return false;
+        }
+
+        let last = last as f64;
+        let min_offset = margin_ratio * width / self.bar_spacing - 0.5 - last;
+        let max_offset = (1.0 - margin_ratio) * width / self.bar_spacing - 0.5;
+        let next = if min_offset <= max_offset {
+            self.right_offset.clamp(min_offset, max_offset)
+        } else {
+            (min_offset + max_offset) / 2.0
+        };
+        if next == self.right_offset {
+            return false;
+        }
+        self.right_offset = next;
+        true
+    }
+
     pub fn pan_by_pixels(&mut self, delta_pixels: f64) -> bool {
         if !delta_pixels.is_finite() {
             return false;
@@ -268,6 +330,34 @@ mod tests {
     }
 
     #[test]
+    fn pan_clamping_keeps_data_edges_inside_horizontal_margins() {
+        let mut viewport = HorizontalViewport::new();
+        viewport.set_right_offset(-1_000.0);
+        assert!(viewport.clamp_pan_to_data(Some(49), 1_920.0, 0.05));
+        let first = viewport
+            .logical_to_coordinate(0.0, Some(49), 1_920.0)
+            .unwrap();
+        assert!((first - 1_824.0).abs() < 1e-8);
+
+        viewport.set_right_offset(1_000.0);
+        assert!(viewport.clamp_pan_to_data(Some(49), 1_920.0, 0.05));
+        let last = viewport
+            .logical_to_coordinate(49.0, Some(49), 1_920.0)
+            .unwrap();
+        assert!((last - 96.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn pan_clamping_rejects_empty_or_invalid_geometry() {
+        let mut viewport = HorizontalViewport::new();
+        let before = viewport;
+        assert!(!viewport.clamp_pan_to_data(None, 1_920.0, 0.05));
+        assert!(!viewport.clamp_pan_to_data(Some(9), 0.0, 0.05));
+        assert!(!viewport.clamp_pan_to_data(Some(9), 1_920.0, 0.5));
+        assert_eq!(viewport, before);
+    }
+
+    #[test]
     fn pan_moves_chart_content_by_the_requested_pixel_delta() {
         let mut viewport = HorizontalViewport::new();
         let before = viewport
@@ -316,6 +406,40 @@ mod tests {
             .unwrap();
         assert_eq!(viewport.bar_spacing(), spacing);
         assert!((after - before - 400.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn resize_preserving_visible_range_scales_spacing_without_moving_logical_edges() {
+        let mut viewport = HorizontalViewport::new();
+        viewport.set_bar_spacing(10.0);
+        viewport.set_right_offset(2.5);
+        let before = viewport.visible_range(Some(99), 800.0).unwrap();
+
+        assert!(viewport.resize_preserving_visible_range(800.0, 1_200.0, Some(99)));
+
+        let after = viewport.visible_range(Some(99), 1_200.0).unwrap();
+        assert!((before.from() - after.from()).abs() < 1e-10);
+        assert!((before.to() - after.to()).abs() < 1e-10);
+        assert_eq!(viewport.bar_spacing(), 15.0);
+        assert_eq!(viewport.right_offset(), 2.5);
+    }
+
+    #[test]
+    fn resize_preserving_visible_range_rejects_invalid_or_unrepresentable_changes() {
+        let mut viewport = HorizontalViewport::new();
+        let before = viewport;
+        assert!(!viewport.resize_preserving_visible_range(0.0, 1_200.0, Some(99)));
+        assert!(!viewport.resize_preserving_visible_range(800.0, 1_200.0, None));
+        assert_eq!(viewport, before);
+
+        viewport.set_bar_spacing(40.0);
+        let before = viewport.visible_range(Some(99), 800.0).unwrap();
+        let before_center = (before.from() + before.to()) / 2.0;
+        assert!(viewport.resize_preserving_visible_range(800.0, 1_200.0, Some(99)));
+        let after = viewport.visible_range(Some(99), 1_200.0).unwrap();
+        let after_center = (after.from() + after.to()) / 2.0;
+        assert_eq!(viewport.bar_spacing(), MAX_BAR_SPACING);
+        assert!((before_center - after_center).abs() < 1e-10);
     }
 
     #[test]

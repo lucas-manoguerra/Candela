@@ -7,4 +7,3 @@ pub mod series;
 pub mod series_collection;
 pub mod time_point;
 pub mod time_scale;
-pub mod time_viewport;
