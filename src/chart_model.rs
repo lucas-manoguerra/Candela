@@ -1,7 +1,7 @@
-use crate::histogram::HistogramSeries;
+use crate::histogram::{HistogramPoint, HistogramSeries};
 use crate::price_scale::{PriceScale, PriceScaleId};
 use crate::price_scale_collection::{PriceScaleCollection, PriceScaleCollectionError};
-use crate::series::{CandlestickSeries, SeriesId};
+use crate::series::{CandlestickPoint, CandlestickSeries, SeriesId};
 use crate::series_collection::{ChartSeries, SeriesCollection, SeriesCollectionError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,58 @@ impl ChartModel {
 
     pub fn add_chart_series(&mut self, series: ChartSeries) -> Result<(), ChartModelError> {
         self.series.add_chart_series(series)?;
+        Ok(())
+    }
+
+    pub fn replace_paired_points<C, H>(
+        &mut self,
+        candlestick_id: SeriesId,
+        candlestick_points: C,
+        histogram_id: SeriesId,
+        histogram_points: H,
+    ) -> Result<(), ChartModelError>
+    where
+        C: IntoIterator<Item = CandlestickPoint>,
+        H: IntoIterator<Item = HistogramPoint>,
+    {
+        self.series.replace_paired_points(
+            candlestick_id,
+            candlestick_points,
+            histogram_id,
+            histogram_points,
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_paired_points(
+        &mut self,
+        candlestick_id: SeriesId,
+        candlestick_point: CandlestickPoint,
+        histogram_id: SeriesId,
+        histogram_point: HistogramPoint,
+    ) -> Result<(), ChartModelError> {
+        self.series.upsert_paired_points(
+            candlestick_id,
+            candlestick_point,
+            histogram_id,
+            histogram_point,
+        )?;
+        Ok(())
+    }
+
+    pub fn update_last_paired_points(
+        &mut self,
+        candlestick_id: SeriesId,
+        candlestick_point: CandlestickPoint,
+        histogram_id: SeriesId,
+        histogram_point: HistogramPoint,
+    ) -> Result<(), ChartModelError> {
+        self.series.update_last_paired_points(
+            candlestick_id,
+            candlestick_point,
+            histogram_id,
+            histogram_point,
+        )?;
         Ok(())
     }
 
