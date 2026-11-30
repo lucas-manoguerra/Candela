@@ -1032,6 +1032,43 @@ impl ChartScene<'_> {
         Ok(self.build_overlay_layer_with_chart_localization(layout, &localization))
     }
 
+    pub fn build_overlay_layer_with_runtime(
+        &self,
+        layout: &ChartLayout,
+        runtime: &crate::localization_runtime::ChartLocalizationRuntime,
+    ) -> RenderLayer {
+        let localization = runtime.localization();
+        let mut layer = self.build_overlay_layer_with_chart_localization(layout, localization);
+        let ticks = time_axis_ticks(
+            TimeAxisConfig {
+                left: layout.plot.left,
+                right: layout.plot.right,
+                logical_count: self.candle_count,
+            },
+            &self.viewport,
+            self.candlestick_points,
+        );
+        for (label, tick) in layer.time_axis_labels.iter_mut().zip(ticks.iter()) {
+            let mark_type = crate::tick_mark_formatter::tick_mark_type(
+                tick.weight,
+                crate::tick_mark_formatter::TickMarkFormatOptions {
+                    time_visible: localization.options().time_visible,
+                    seconds_visible: localization.options().seconds_visible,
+                },
+            );
+            label.text =
+                runtime
+                    .formatters()
+                    .format_tick_mark(tick.timestamp_ms, mark_type, localization);
+        }
+        layer.crosshair = self.build_crosshair_render_with_time_formatter(layout, |timestamp| {
+            runtime
+                .formatters()
+                .format_time(timestamp, localization)
+                .ok()
+        });
+        layer
+    }
     pub fn set_localization_options(&mut self, options: crate::localization::LocalizationOptions) {
         self.localization = options;
     }
