@@ -239,3 +239,94 @@ mod tests {
         assert!(labels.iter().all(|label| (4..=8).contains(&label.index)));
     }
 }
+pub fn build_time_axis_labels_with_localization(
+    tick_marks: &mut TickMarks,
+    label_cache: &mut TickMarkLabelCache,
+    mut request: TimeAxisLabelBuildRequest<'_>,
+    localization: &crate::localization::ChartLocalization,
+    coordinate_for_index: impl FnMut(usize) -> Option<f64>,
+) -> Vec<TimeAxisLabelLayout> {
+    request.format_options = crate::tick_mark_formatter::TickMarkFormatOptions {
+        time_visible: localization.options().time_visible,
+        seconds_visible: localization.options().seconds_visible,
+    };
+    request.formatter_revision = localization.revision();
+    build_time_axis_labels(
+        tick_marks,
+        label_cache,
+        request,
+        Some(localization),
+        coordinate_for_index,
+    )
+}
+#[cfg(test)]
+mod localization_integration_tests {
+    use super::*;
+    use crate::time::TickMarkWeight;
+
+    #[test]
+    fn localized_pipeline_uses_icu4x_and_locale_revision_in_cache_key() {
+        let timestamps = (0..8).map(|index| index * 60_000).collect::<Vec<_>>();
+        let weights = vec![TickMarkWeight::Minute1; timestamps.len()];
+        let mut marks = TickMarks::new();
+        marks.set_time_scale_points(&timestamps, &weights, 0);
+        let data = HashSet::new();
+        let mut cache = TickMarkLabelCache::default();
+        let request = || TimeAxisLabelBuildRequest {
+            selection: TickMarkSelectionRequest {
+                spacing: 1.0,
+                max_label_width: 2.0,
+                first_visible_index: 0,
+                last_visible_index: 7,
+                ignore_whitespace_indices: false,
+                indices_with_data_revision: 0,
+            },
+            indices_with_data: &data,
+            format_options: TickMarkFormatOptions::default(),
+            formatter_revision: 0,
+            layout: TimeAxisLabelLayoutConfig {
+                bar_spacing: 4.0,
+                max_label_width: 20.0,
+                first_index: 0,
+                last_index: 7,
+                earliest_second_label_index: 1,
+                second_last_label_index: 6,
+                fix_left_edge: true,
+                fix_right_edge: true,
+                all_scaling_and_scrolling_disabled: false,
+            },
+        };
+        let english =
+            crate::localization::ChartLocalization::new(crate::localization::LocalizationOptions {
+                locale: "en-US".into(),
+                time_visible: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let spanish =
+            crate::localization::ChartLocalization::new(crate::localization::LocalizationOptions {
+                locale: "es-AR".into(),
+                time_visible: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let first = build_time_axis_labels_with_localization(
+            &mut marks,
+            &mut cache,
+            request(),
+            &english,
+            |index| Some(index as f64 * 10.0),
+        );
+        let second = build_time_axis_labels_with_localization(
+            &mut marks,
+            &mut cache,
+            request(),
+            &spanish,
+            |index| Some(index as f64 * 10.0),
+        );
+        assert!(!first.is_empty());
+        assert_eq!(first.len(), second.len());
+        assert!(second.iter().all(|label| !label.label.is_empty()));
+        assert!(cache.len() >= first.len() + second.len());
+    }
+}

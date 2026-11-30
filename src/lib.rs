@@ -12,6 +12,7 @@ pub mod horizontal_viewport;
 pub mod interaction;
 pub mod layout;
 pub mod localization;
+pub use localization::{ChartLocalization, LocalizationOptions};
 pub mod logical_range;
 pub mod price_scale;
 pub mod price_scale_collection;
@@ -37,6 +38,6 @@ pub mod tick_marks;
 pub use tick_marks::{TickMark, TickMarkSelectionRequest, TickMarks};
 pub mod time;
 
-pub use time_axis_labels::TimeAxisLabelBuildRequest;
+pub use time_axis_labels::{TimeAxisLabelBuildRequest, build_time_axis_labels_with_localization};
 
 pub mod icu_localization;

@@ -65,3 +65,150 @@ mod tests {
         );
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LocalizationOptions {
+    pub locale: String,
+    pub date_format: String,
+    pub time_visible: bool,
+    pub seconds_visible: bool,
+}
+
+impl Default for LocalizationOptions {
+    fn default() -> Self {
+        Self {
+            locale: "en-US".to_owned(),
+            date_format: "dd MMM 'yy".to_owned(),
+            time_visible: false,
+            seconds_visible: false,
+        }
+    }
+}
+
+pub struct ChartLocalization {
+    options: LocalizationOptions,
+    formatter: IcuDateTimeFormatter,
+    revision: u64,
+}
+
+impl ChartLocalization {
+    pub fn new(options: LocalizationOptions) -> Result<Self, IcuLocalizationError> {
+        use std::hash::{Hash, Hasher};
+        let formatter = IcuDateTimeFormatter::new(&options.locale)?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        options.hash(&mut hasher);
+        let revision = hasher.finish();
+        Ok(Self {
+            options,
+            formatter,
+            revision,
+        })
+    }
+
+    pub fn options(&self) -> &LocalizationOptions {
+        &self.options
+    }
+
+    pub fn formatter(&self) -> &IcuDateTimeFormatter {
+        &self.formatter
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn format_date(&self, timestamp_ms: i64) -> Result<String, IcuLocalizationError> {
+        self.formatter
+            .format_date_pattern(timestamp_ms, &self.options.date_format)
+    }
+
+    pub fn format_crosshair_time_label(
+        &self,
+        timestamp_ms: i64,
+    ) -> Result<String, IcuLocalizationError> {
+        Ok(format!(
+            "{} {}",
+            self.format_date(timestamp_ms)?,
+            self.formatter
+                .format_time(timestamp_ms, self.options.seconds_visible)?
+        ))
+    }
+
+    pub fn format_tick_mark(&self, timestamp_ms: i64, mark_type: TickMarkType) -> Option<String> {
+        self.formatter
+            .format_tick_mark(timestamp_ms, mark_type)
+            .ok()
+    }
+}
+
+impl TickMarkFormatter for ChartLocalization {
+    fn format(&self, timestamp_ms: i64, mark_type: TickMarkType) -> Option<String> {
+        self.format_tick_mark(timestamp_ms, mark_type)
+    }
+}
+
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+
+    #[test]
+    fn localization_options_default_to_lightweight_charts_date_pattern() {
+        let options = LocalizationOptions::default();
+        assert_eq!(options.locale, "en-US");
+        assert_eq!(options.date_format, "dd MMM 'yy");
+    }
+
+    #[test]
+    fn chart_localization_unifies_locale_date_pattern_and_formatter_revision() {
+        let localization = ChartLocalization::new(LocalizationOptions {
+            locale: "es-AR".to_owned(),
+            date_format: "dd MMMM yyyy".to_owned(),
+            time_visible: true,
+            seconds_visible: false,
+        })
+        .unwrap();
+        let timestamp = 1_704_067_200_000;
+        assert_eq!(
+            localization.format_date(timestamp).unwrap(),
+            "01 enero 2024"
+        );
+        assert!(
+            localization
+                .format_tick_mark(timestamp, TickMarkType::Month)
+                .unwrap()
+                .contains("ene")
+        );
+        assert_ne!(localization.revision(), 0);
+    }
+
+    #[test]
+    fn locale_or_pattern_changes_invalidate_the_formatter_revision() {
+        let english = ChartLocalization::new(LocalizationOptions::default()).unwrap();
+        let spanish = ChartLocalization::new(LocalizationOptions {
+            locale: "es-AR".to_owned(),
+            ..LocalizationOptions::default()
+        })
+        .unwrap();
+        assert_ne!(english.revision(), spanish.revision());
+    }
+}
+#[cfg(test)]
+mod crosshair_options_tests {
+    use super::*;
+
+    #[test]
+    fn crosshair_uses_the_configured_date_pattern_and_seconds_visibility() {
+        let localization = ChartLocalization::new(LocalizationOptions {
+            locale: "en-US".to_owned(),
+            date_format: "yyyy-MM-dd".to_owned(),
+            time_visible: true,
+            seconds_visible: true,
+        })
+        .unwrap();
+        let label = localization
+            .format_crosshair_time_label(1_736_957_375_000)
+            .unwrap();
+        assert!(label.starts_with("2025-01-15"));
+        assert!(label.contains("4:09:35"));
+    }
+}

@@ -127,8 +127,7 @@ The native time scale assigns upstream-compatible temporal weights, estimates th
 
 ### Tick mark formatting
 
-`tick_mark_formatter` maps temporal weights to upstream tick-mark types and provides UTC-based compact defaults for year, month, day, time, and time-with-seconds labels. Applications can supply a `TickMarkFormatter`; returning `None` falls back to the default formatter. Locale-specific month names and custom formatting remain application-configurable through this neutral contract.
-
+`tick_mark_formatter` maps temporal weights to upstream tick-mark types. `IcuDateTimeFormatter` supplies locale-aware CLDR labels for year, month, day, time, and time-with-seconds. Applications can still provide a `TickMarkFormatter`; returning `None` falls back to ICU4X when using `ChartLocalization`, or to the deterministic UTC formatter in the legacy pipeline.
 ### Time-axis label layout
 
 The time_axis_layout module ports the v5.3 edge-alignment decision independently from drawing. It accepts
@@ -139,4 +138,4 @@ rendering parity remain separate work.
 
 ### Locale-aware time formatting
 
-`localization` adds the renderer- and platform-neutral `DateTimeLocale` strategy. It supplies short/long month names and hour/minute/second representations to the upstream-compatible `dd`, `MM`, `MMM`, `MMMM`, `yy`, and `yyyy` date-pattern formatter and localized tick-mark formatter. `EnglishUtcLocale` is an explicit deterministic fallback; applications can inject locale data without making the chart core depend on the host OS, UI framework, or an implicit process locale. The provider is also the extension point for a future CLDR/ICU-backed implementation. `formatter_revision` in `TickMarkLabelCache` must change when provider data changes. This is a locale-provider contract, not yet a complete implementation of JavaScript `Intl.DateTimeFormat` negotiation or all CLDR formatting rules.
+`icu_localization` uses ICU4X 2.4 with compiled CLDR data and BCP 47 locale identifiers. `LocalizationOptions` configures `locale`, the Lightweight Charts-compatible `date_format` tokens (`yyyy`, `yy`, `MMMM`, `MMM`, `MM`, `dd`), `time_visible`, and `seconds_visible`. `ChartLocalization` owns the ICU4X formatter, formats date and crosshair labels, implements `TickMarkFormatter`, and exposes a configuration revision for `TickMarkLabelCache`. Use `build_time_axis_labels_with_localization` to connect it to visible tick selection, formatting, caching, and layout. UTC remains the timestamp interpretation; locale controls presentation and does not shift market data into a local time zone. The legacy axis renderer is not yet fully switched to this pipeline, and exact parity with every JavaScript `Intl.DateTimeFormat` option and every upstream chart behavior remains ongoing.
