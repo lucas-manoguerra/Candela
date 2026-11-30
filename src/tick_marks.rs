@@ -101,11 +101,6 @@ impl TickMarks {
             .as_ref()
             .map_or(&[], |cache| cache.marks.as_slice())
     }
-
-    /// Builds the visible subset using the time-scale whitespace policy.
-    ///
-    /// The expensive weighted selection remains cached by build; viewport filtering
-    /// is deliberately applied afterwards because scrolling does not change mark priority.
     pub fn build_visible(
         &mut self,
         request: TickMarkSelectionRequest,
