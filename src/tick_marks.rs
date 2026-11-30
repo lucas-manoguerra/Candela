@@ -17,6 +17,15 @@ struct MarksCache {
     marks: Vec<TickMark>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TickMarkSelectionRequest {
+    pub spacing: f64,
+    pub max_label_width: f64,
+    pub first_visible_index: usize,
+    pub last_visible_index: usize,
+    pub ignore_whitespace_indices: bool,
+    pub indices_with_data_revision: u64,
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TickMarks {
     marks_by_weight: BTreeMap<TickMarkWeight, Vec<TickMark>>,
@@ -93,6 +102,33 @@ impl TickMarks {
             .map_or(&[], |cache| cache.marks.as_slice())
     }
 
+    /// Builds the visible subset using the time-scale whitespace policy.
+    ///
+    /// The expensive weighted selection remains cached by build; viewport filtering
+    /// is deliberately applied afterwards because scrolling does not change mark priority.
+    pub fn build_visible(
+        &mut self,
+        request: TickMarkSelectionRequest,
+        indices_with_data: &HashSet<usize>,
+    ) -> Vec<TickMark> {
+        if request.first_visible_index > request.last_visible_index {
+            return Vec::new();
+        }
+
+        self.build(
+            request.spacing,
+            request.max_label_width,
+            request.ignore_whitespace_indices,
+            indices_with_data,
+            request.indices_with_data_revision,
+        )
+        .iter()
+        .copied()
+        .filter(|mark| {
+            (request.first_visible_index..=request.last_visible_index).contains(&mark.index)
+        })
+        .collect()
+    }
     pub fn invalidate(&mut self) {
         self.cache = None;
     }
@@ -239,6 +275,62 @@ mod tests {
         assert!(selected.iter().any(|mark| mark.index == 20));
     }
 
+    #[test]
+    fn visible_selection_filters_marks_without_rebuilding_weighted_cache() {
+        let mut marks = sample();
+        let data = HashSet::new();
+        let request = TickMarkSelectionRequest {
+            spacing: 1.0,
+            max_label_width: 2.0,
+            first_visible_index: 5,
+            last_visible_index: 14,
+            ignore_whitespace_indices: false,
+            indices_with_data_revision: 0,
+        };
+        let visible = marks.build_visible(request, &data);
+        assert!(!visible.is_empty());
+        assert!(visible.iter().all(|mark| (5..=14).contains(&mark.index)));
+        let cache = marks.cache.clone();
+        let _ = marks.build_visible(
+            TickMarkSelectionRequest {
+                first_visible_index: 0,
+                last_visible_index: 4,
+                ..request
+            },
+            &data,
+        );
+        assert_eq!(marks.cache, cache);
+    }
+
+    #[test]
+    fn visible_selection_applies_whitespace_filter_before_viewport_filter() {
+        let mut marks = sample();
+        let data = [5, 10].into_iter().collect::<HashSet<_>>();
+        let request = TickMarkSelectionRequest {
+            spacing: 1.0,
+            max_label_width: 1.0,
+            first_visible_index: 0,
+            last_visible_index: 19,
+            ignore_whitespace_indices: true,
+            indices_with_data_revision: 7,
+        };
+        let visible = marks.build_visible(request, &data);
+        assert!(visible.iter().all(|mark| data.contains(&mark.index)));
+    }
+
+    #[test]
+    fn inverted_visible_range_returns_no_marks() {
+        let mut marks = sample();
+        let request = TickMarkSelectionRequest {
+            spacing: 1.0,
+            max_label_width: 2.0,
+            first_visible_index: 10,
+            last_visible_index: 5,
+            ignore_whitespace_indices: false,
+            indices_with_data_revision: 0,
+        };
+        assert!(marks.build_visible(request, &HashSet::new()).is_empty());
+    }
     #[test]
     fn uniform_distribution_keeps_the_previous_weight_level_when_a_mark_conflicts() {
         let mut marks = sample();

@@ -31,4 +31,5 @@ pub use scene::{
 pub use series_rendering::SeriesRenderStyle;
 pub mod tick_mark_formatter;
 pub mod tick_marks;
+pub use tick_marks::{TickMark, TickMarkSelectionRequest, TickMarks};
 pub mod time;
