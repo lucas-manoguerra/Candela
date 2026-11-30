@@ -124,3 +124,7 @@ cargo doc --workspace --no-deps --locked
 ### Horizontal tick marks
 
 The native time scale assigns upstream-compatible temporal weights, estimates the first point's weight from average spacing, and provides a selector for visible axis marks ordered by descending weight priority. `TickMarks` keeps weight buckets, supports incremental suffix replacement, optional data-index filtering, uniform distribution, and cache invalidation when spacing or data revisions change. The module is ready for integration with the time-axis formatter and layout. Existing axis selection remains unchanged until formatting and alignment parity are ported. Full upstream formatting, layout, and rendering parity remains in progress.
+
+### Tick mark formatting
+
+`tick_mark_formatter` maps temporal weights to upstream tick-mark types and provides UTC-based compact defaults for year, month, day, time, and time-with-seconds labels. Applications can supply a `TickMarkFormatter`; returning `None` falls back to the default formatter. Locale-specific month names and custom formatting remain application-configurable through this neutral contract.
