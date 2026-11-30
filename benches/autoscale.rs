@@ -1,8 +1,8 @@
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
-use std::time::Instant;
 
 use apex_chart::autoscale::{
-    AutoscaleResult, CandlestickAutoscaleMode, calculate_visible_price_range_for_chart_model,
+    CandlestickAutoscaleMode, calculate_visible_price_range_for_chart_model,
 };
 use apex_chart::chart_model::ChartModel;
 use apex_chart::histogram::{HistogramPoint, HistogramSeries};
@@ -14,7 +14,6 @@ use apex_chart::time_point::TimePoint;
 const CANDLESTICK_SERIES_ID: SeriesId = SeriesId::new(1);
 const HISTOGRAM_SERIES_ID: SeriesId = SeriesId::new(2);
 const PRICE_SCALE_ID: PriceScaleId = PriceScaleId::new(1);
-const ITERATIONS: usize = 20;
 
 fn build_model(point_count: usize) -> ChartModel {
     let mut candlesticks = CandlestickSeries::new(CANDLESTICK_SERIES_ID);
@@ -60,41 +59,43 @@ fn build_model(point_count: usize) -> ChartModel {
     model
 }
 
-fn benchmark_autoscale(point_count: usize, visible_fraction: f64) {
-    let model = build_model(point_count);
-    let visible_point_count =
-        ((point_count as f64 * visible_fraction).ceil() as usize).clamp(1, point_count);
-    let first_visible_index = (point_count - visible_point_count) / 2;
-    let last_visible_index = first_visible_index + visible_point_count - 1;
-    let visible_range = LogicalRange::new(first_visible_index as f64, last_visible_index as f64)
-        .expect("rango lógico válido");
-    let start = Instant::now();
+fn benchmark_autoscale(c: &mut Criterion) {
+    let mut group = c.benchmark_group("native_autoscale");
 
-    for _ in 0..ITERATIONS {
-        let result = calculate_visible_price_range_for_chart_model(
-            black_box(&model),
-            PRICE_SCALE_ID,
-            black_box(visible_range),
-            CandlestickAutoscaleMode::HighLow,
-            None,
-        )
-        .expect("autoscale válido");
-        black_box(matches!(result, AutoscaleResult::Range(_)));
+    for point_count in [1_000usize, 10_000, 100_000] {
+        let model = build_model(point_count);
+
+        for visible_fraction in [1.0_f64, 0.05] {
+            let visible_point_count =
+                ((point_count as f64 * visible_fraction).ceil() as usize).clamp(1, point_count);
+            let first_visible_index = (point_count - visible_point_count) / 2;
+            let last_visible_index = first_visible_index + visible_point_count - 1;
+            let visible_range =
+                LogicalRange::new(first_visible_index as f64, last_visible_index as f64)
+                    .expect("valid logical range");
+            let benchmark_id = BenchmarkId::new(
+                format!("{point_count}_points"),
+                format!("{:.0}_percent_visible", visible_fraction * 100.0),
+            );
+
+            group.bench_function(benchmark_id, |b| {
+                b.iter(|| {
+                    let result = calculate_visible_price_range_for_chart_model(
+                        black_box(&model),
+                        PRICE_SCALE_ID,
+                        black_box(visible_range),
+                        CandlestickAutoscaleMode::HighLow,
+                        None,
+                    )
+                    .expect("valid autoscale result");
+                    black_box(result);
+                });
+            });
+        }
     }
 
-    let elapsed = start.elapsed();
-    let total_visible_points = visible_point_count.saturating_mul(2 * ITERATIONS);
-    let nanos_per_visible_point = elapsed.as_nanos() / total_visible_points.max(1) as u128;
-    let visible_percent = visible_fraction * 100.0;
-
-    println!(
-        "apex_chart_autoscale: {point_count} points per series, {visible_percent:.0}% visible ({visible_point_count} per series), {ITERATIONS} iterations in {elapsed:?} ({nanos_per_visible_point} ns/visible point)"
-    );
+    group.finish();
 }
 
-fn main() {
-    for point_count in [1_000, 10_000, 100_000] {
-        benchmark_autoscale(point_count, 1.0);
-        benchmark_autoscale(point_count, 0.05);
-    }
-}
+criterion_group!(benches, benchmark_autoscale);
+criterion_main!(benches);

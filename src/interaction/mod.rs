@@ -65,3 +65,4 @@ mod tests {
         assert_eq!(result.crosshair_pos, None);
     }
 }
+pub mod controller;

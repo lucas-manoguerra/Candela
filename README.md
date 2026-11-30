@@ -1,42 +1,110 @@
 # apex-chart
 
-A framework-independent Rust charting core used by ApexTrader.
+`apex-chart` is a framework-independent Rust charting core. It owns chart data,
+time/price scales, viewport state, layout, interaction semantics, hit testing,
+autoscaling, scene composition, and renderer-neutral geometry. The host
+application owns market-data providers and adapts native scene output to a UI or
+graphics backend.
 
-## Viewport ownership
+The core has no dependency on `egui`, `eframe`, `wgpu`, or application-domain
+modules. Renderer adapters should consume `ChartScene`, `ChartLayout`,
+`RenderLayer`, and `RenderGeometry`; UI primitives and GPU resource management
+stay outside this crate.
 
-The crate owns numeric chart navigation primitives:
+## Quick start: model to scene
 
-- `HorizontalViewport`: logical-time navigation, horizontal zoom/pan, visible ranges, fitting, and resize policy.
-- `VerticalViewport`: price-axis zoom/pan, automatic range state, margins, inversion, scale conversion, and coordinate transforms.
-- `PriceScale`: reusable price-scale configuration and coordinate mapping.
-
-Application code is responsible for adapting domain values (for example, `rust_decimal::Decimal` prices), layout rectangles, and UI input into the crate's numeric API. The crate must not depend on the desktop application, `egui`, `eframe`, or GPU APIs.
-
-## Scene series styling
-
-`ChartScene` owns the style used to build its semantic series layer. Start with the
-crate defaults and override only the properties your application needs:
+The model is the single owner of series and navigation state. Build typed series,
+add them to the model, configure the viewports, and create a borrowed scene:
 
 ```rust
-use apex_chart::{ChartScene, SeriesRenderStyle};
-use apex_chart::rendering::RenderColor;
+use apex_chart::layout::ChartLayout;
+use apex_chart::series::{CandlestickPoint, CandlestickSeries, SeriesId};
+use apex_chart::histogram::{HistogramPoint, HistogramSeries};
+use apex_chart::time_point::TimePoint;
+use apex_chart::{ChartModel, ChartScene, ChartSceneConfig};
 
-let style = SeriesRenderStyle {
-    bullish_color: RenderColor::rgba(8, 153, 129, 255),
-    bearish_color: RenderColor::rgba(242, 54, 69, 255),
-    ..SeriesRenderStyle::default()
-};
-let scene = ChartScene::empty().with_series_style(style);
+let candle_id = SeriesId::new(1);
+let volume_id = SeriesId::new(2);
+let mut candles = CandlestickSeries::new(candle_id);
+let mut volumes = HistogramSeries::new(volume_id);
+
+let first_time = TimePoint::new(0, 60_000, 60_000).expect("valid time point");
+let second_time = TimePoint::new(60_000, 120_000, 60_000).expect("valid time point");
+candles.replace_all([
+    CandlestickPoint::new(first_time, 100.0, 105.0, 99.0, 103.0).expect("valid candle"),
+    CandlestickPoint::new(second_time, 103.0, 108.0, 102.0, 106.0).expect("valid candle"),
+]).expect("unique candle timestamps");
+volumes.replace_all([
+    HistogramPoint::new(first_time, 500.0).expect("valid volume"),
+    HistogramPoint::new(second_time, 700.0).expect("valid volume"),
+]).expect("unique volume timestamps");
+
+let mut model = ChartModel::new();
+model.add_series(candles).expect("unique candle series id");
+model.add_histogram_series(volumes).expect("unique volume series id");
+model.horizontal_viewport_mut().fit_content(2, 800.0);
+model.vertical_viewport_mut().update_auto_range(99.0, 108.0);
+
+let scene = ChartScene::from_model(
+    &model,
+    candle_id,
+    volume_id,
+    ChartSceneConfig { screen_width: 800.0, screen_height: 600.0, ..Default::default() },
+).expect("series ids and kinds match");
+let layout = ChartLayout::compute(800.0, 600.0);
+let series_layer = scene.build_series_layer(&layout);
+let overlay_layer = scene.build_overlay_layer(&layout);
+assert_eq!(series_layer.candles.len(), 2);
+assert!(layout.is_valid());
+let _ = overlay_layer;
 ```
 
-The style is consumed by the core's series-data builder; renderer adapters only
-translate the resulting semantic geometry into their graphics API.
+A complete compiling version of this flow lives in
+[`examples/native_model_scene.rs`](examples/native_model_scene.rs).
 
-## Vertical viewport
+## Ownership and core modules
 
-`VerticalViewport` accepts finite `f64` values in the configured scale domain. Call `update_auto_range(min, max)` to establish its automatic range, then use `value_to_coordinate` and `coordinate_to_value` with plot bounds. Percentage mode requires a positive percentage base. Invalid geometry and invalid values return `None` or a typed error without partially mutating state.
+- `ChartModel`: authoritative owner of typed series, price scales, and both
+  viewports. Use `horizontal_viewport_mut()` and `vertical_viewport_mut()` for
+  direct scale configuration, or the model's interaction-facing operations.
+- `series`, `histogram`, `time_point`, `time_scale`: typed market observations
+  and shared logical time coordinates. Values entering the core are `f64`;
+  applications should validate/convert their own decimal or provider types at
+  the boundary.
+- `horizontal_viewport`, `vertical_viewport`, `price_scale`: independent time
+  and price navigation, autoscale, margins, inversion, and scale transforms.
+- `interaction`: framework-neutral events, options, and
+  `InteractionController`, which mutates `ChartModel` directly.
+- `layout`, `axes`, `autoscale`, `hit_testing`: semantic layout, axis ticks,
+  visible-data range calculation, and chart hit testing.
+- `scene`, `rendering`, `series_rendering`: borrowed scene composition,
+  semantic overlay/series layers, and renderer-neutral geometry.
 
-The application-facing `Viewport` remains a compatibility adapter during migration. Existing call sites should move to the crate-owned vertical API incrementally; do not duplicate scale calculations in new application code.
+## Interaction
+
+Translate host input into `InteractionEvent` values and dispatch them through
+`InteractionController::on_event(&mut model, candle_count, &event)`. Configure
+gesture policy with `InteractionOptions`. The controller does not depend on a
+windowing or UI framework.
+
+## Renderer adapter contract
+
+A renderer computes or receives a `ChartLayout`, asks `ChartScene` for its
+series and overlay layers, and translates those semantic values into its target
+API. `build_geometry` converts series render data to neutral vertices. Do not
+put GPU handles, `egui::Painter`, textures, or window-system objects in the core.
+
+## Benchmarking
+
+Criterion scaffolding is kept ready while the migration is completed. Do not run
+benchmarks or claim performance improvements until the native migration is
+complete and a reproducible release-mode baseline is established. From the
+workspace root, the benchmark command is:
+
+```sh
+cargo bench -p apex-chart --bench transforms
+cargo bench -p apex-chart --bench autoscale
+```
 
 ## Validation
 
@@ -44,37 +112,7 @@ Run the workspace checks from the repository root:
 
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo doc --workspace --no-deps --locked
 ```
-
-Criterion benchmarks are intentionally deferred until the viewport migration and its behavioral parity checks are complete.
-
-### Building scenes from the native model
-
-`ChartScene::from_model` composes a render scene from typed series owned by
-`ChartModel`. The scene borrows the model data, so the model remains the single
-source of truth while rendering stays independent of the host application and
-its UI framework.
-
-```rust
-use apex_chart::{ChartScene, ChartSceneConfig};
-use apex_chart::chart_model::ChartModel;
-use apex_chart::series::SeriesId;
-
-let model = ChartModel::new();
-let scene = ChartScene::from_model(
-    &model,
-    SeriesId::new(1), // candlestick series
-    SeriesId::new(2), // histogram series
-    ChartSceneConfig::default(),
-);
-```
-
-The constructor validates series identity and kind, derives the shared logical
-candle count from the model time scale, and derives the visible volume maximum
-from the selected histogram series. Horizontal and vertical navigation state
-also belongs to `ChartModel`; update it through `horizontal_viewport_mut()` and
-`vertical_viewport_mut()` before building a scene. `ChartSceneConfig` therefore
-contains only frame-specific presentation inputs, not a second copy of model
-state.

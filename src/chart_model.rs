@@ -38,10 +38,16 @@ pub struct ChartModel {
 
 impl Default for ChartModel {
     fn default() -> Self {
+        let mut horizontal_viewport = HorizontalViewport::default();
+        let _ = horizontal_viewport.set_bar_spacing_limits(
+            crate::horizontal_viewport::DEFAULT_BAR_SPACING * 0.1,
+            crate::horizontal_viewport::DEFAULT_BAR_SPACING * 2.5,
+        );
+
         Self {
             series: SeriesCollection::default(),
             price_scales: PriceScaleCollection::default(),
-            horizontal_viewport: HorizontalViewport::default(),
+            horizontal_viewport,
             vertical_viewport: VerticalViewport::default(),
             candlestick_autoscale_mode: CandlestickAutoscaleMode::default(),
             zoom_step: 0.08,
@@ -198,6 +204,115 @@ impl ChartModel {
         true
     }
 
+    pub fn zoom_x(&self) -> f64 {
+        self.horizontal_viewport.bar_spacing() / crate::horizontal_viewport::DEFAULT_BAR_SPACING
+    }
+    pub fn zoom_y(&self) -> f64 {
+        self.vertical_viewport.zoom()
+    }
+    pub fn right_offset(&self) -> f64 {
+        self.horizontal_viewport.right_offset()
+    }
+    pub fn offset_y(&self) -> f64 {
+        self.vertical_viewport.offset()
+    }
+    pub fn candle_spacing(&self) -> f64 {
+        self.horizontal_viewport.bar_spacing()
+    }
+    pub fn price_scale_auto(&self) -> bool {
+        self.vertical_viewport.is_auto_scaled()
+    }
+    pub fn price_scale_locked(&self) -> bool {
+        self.vertical_viewport.is_locked()
+    }
+    pub fn price_scale_inverted(&self) -> bool {
+        self.vertical_viewport.is_inverted()
+    }
+    pub fn set_price_scale_auto(&mut self, enabled: bool) {
+        self.vertical_viewport.set_auto_scale(enabled);
+        if enabled {
+            let (top, bottom) = self.vertical_viewport.margins();
+            let _ = self.vertical_viewport.set_margins(top, bottom);
+        }
+    }
+    pub fn set_price_scale_locked(&mut self, locked: bool) {
+        self.vertical_viewport.set_locked(locked);
+    }
+    pub fn set_price_scale_inverted(&mut self, inverted: bool) {
+        self.vertical_viewport.set_inverted(inverted);
+    }
+    pub fn set_zoom(&mut self, x: f64, y: f64) {
+        self.set_zoom_x(x);
+        self.set_zoom_y(y);
+    }
+    pub fn set_zoom_x(&mut self, value: f64) -> bool {
+        if !value.is_finite() || value <= 0.0 {
+            return false;
+        }
+        self.horizontal_viewport
+            .set_bar_spacing(crate::horizontal_viewport::DEFAULT_BAR_SPACING * value)
+    }
+    pub fn set_zoom_y(&mut self, value: f64) -> bool {
+        self.vertical_viewport.set_zoom_preserving_auto_scale(value)
+    }
+    pub fn set_right_offset(&mut self, value: f64) -> bool {
+        self.horizontal_viewport.set_right_offset(value)
+    }
+    pub fn set_offset_y(&mut self, value: f64) -> bool {
+        self.vertical_viewport
+            .set_offset_preserving_auto_scale(value)
+    }
+    pub fn clamp_pan_to_candles(
+        &mut self,
+        last_logical_index: Option<usize>,
+        screen_width: f64,
+    ) -> bool {
+        self.horizontal_viewport
+            .clamp_pan_to_data(last_logical_index, screen_width, 0.05)
+    }
+    pub fn clamp_zoom_to_candles(&mut self, candle_count: usize, screen_width: f64) -> bool {
+        if candle_count == 0 || !screen_width.is_finite() || screen_width <= 0.0 {
+            return false;
+        }
+        self.horizontal_viewport
+            .set_bar_spacing(self.horizontal_viewport.bar_spacing())
+    }
+    #[expect(clippy::too_many_arguments)]
+    pub fn zoom_to_at_normalized(
+        &mut self,
+        zoom_x: f64,
+        zoom_y: f64,
+        center_x: f64,
+        center_y: f64,
+        screen_width: f64,
+        screen_height: f64,
+        last_logical_index: Option<usize>,
+    ) -> bool {
+        if !screen_height.is_finite() || screen_height <= 0.0 {
+            return false;
+        }
+        let min_zoom = self.horizontal_viewport.min_bar_spacing()
+            / crate::horizontal_viewport::DEFAULT_BAR_SPACING;
+        let max_zoom = self.horizontal_viewport.max_bar_spacing()
+            / crate::horizontal_viewport::DEFAULT_BAR_SPACING;
+        let next_x = zoom_x.clamp(min_zoom, max_zoom);
+        let changed_x = self.horizontal_viewport.zoom_to_at(
+            crate::horizontal_viewport::DEFAULT_BAR_SPACING * next_x,
+            center_x.clamp(0.0, 1.0) * screen_width,
+            last_logical_index,
+            screen_width,
+        );
+        let changed_y = self
+            .vertical_viewport
+            .zoom_to_at(zoom_y, center_y.clamp(0.0, 1.0));
+        changed_x || changed_y
+    }
+    pub fn pan_by_chart_pixels(&mut self, dx: f64, dy: f64, screen_height: f64) -> (bool, bool) {
+        (
+            self.horizontal_viewport.pan_by_pixels(dx),
+            self.vertical_viewport.pan_by_pixels(dy, screen_height),
+        )
+    }
     pub fn zoom_to_at(
         &mut self,
         horizontal_spacing: f64,
@@ -281,6 +396,31 @@ mod tests {
     use crate::price_scale::PriceScale;
     use crate::series::CandlestickSeries;
 
+    #[test]
+    fn interaction_facing_model_api_exposes_native_viewport_operations() {
+        let mut model = ChartModel::new();
+        assert_eq!(model.zoom_x(), 1.0);
+        assert_eq!(model.zoom_y(), 1.0);
+        assert!(model.set_zoom_step(0.12));
+        assert_eq!(model.zoom_step(), 0.12);
+        model.set_zoom(1.5, 2.0);
+        assert!((model.zoom_x() - 1.5).abs() < f64::EPSILON);
+        assert!((model.zoom_y() - 2.0).abs() < f64::EPSILON);
+        assert!(model.set_right_offset(-3.0));
+        assert_eq!(model.right_offset(), -3.0);
+        assert!(model.set_offset_y(0.25));
+        assert_eq!(model.offset_y(), 0.25);
+        model.set_price_scale_locked(true);
+        assert!(model.price_scale_locked());
+        model.set_price_scale_inverted(true);
+        assert!(model.price_scale_inverted());
+        model.set_price_scale_auto(true);
+        assert!(model.price_scale_auto());
+        assert_eq!(
+            model.candle_spacing(),
+            model.horizontal_viewport().bar_spacing()
+        );
+    }
     #[test]
     fn chart_model_owns_independent_time_and_price_viewports() {
         let mut model = ChartModel::new();
@@ -427,6 +567,33 @@ mod tests {
             .unwrap();
         assert!((logical_before - logical_after).abs() < 1e-10);
         assert!((price_before - price_after).abs() < 1e-10);
+    }
+
+    #[test]
+    fn native_horizontal_zoom_limits_match_legacy_interaction_bounds() {
+        let mut model = ChartModel::new();
+
+        assert!((model.horizontal_viewport().min_bar_spacing() - 2.0).abs() < f64::EPSILON);
+        assert!((model.horizontal_viewport().max_bar_spacing() - 50.0).abs() < f64::EPSILON);
+
+        assert!(model.set_zoom_x(0.01));
+        assert!((model.zoom_x() - 0.1).abs() < f64::EPSILON);
+        assert!(model.set_zoom_x(10.0));
+        assert!((model.zoom_x() - 2.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn normalized_horizontal_zoom_uses_horizontal_limits_not_price_scale_limits() {
+        let mut model = ChartModel::new();
+        model
+            .vertical_viewport_mut()
+            .set_zoom_limits(0.5, 0.75)
+            .unwrap();
+        model.vertical_viewport_mut().set_auto_scale(false);
+
+        assert!(model.zoom_to_at_normalized(2.0, 1.0, 0.5, 0.5, 1_000.0, 500.0, Some(99)));
+        assert!((model.zoom_x() - 2.0).abs() < f64::EPSILON);
+        assert!((model.zoom_y() - 0.75).abs() < f64::EPSILON);
     }
 
     #[test]

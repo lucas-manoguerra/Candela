@@ -48,6 +48,10 @@ impl ChartViewportSnapshot {
             .unwrap_or(width / 2.0)
     }
 
+    pub fn right_offset(&self) -> f64 {
+        self.horizontal.right_offset()
+    }
+
     pub fn candle_spacing(&self) -> f64 {
         self.horizontal.bar_spacing()
     }

@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 pub mod autoscale;
 pub use chart_model::{ChartModel, ChartModelError};
 pub mod axes;
