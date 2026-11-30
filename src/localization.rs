@@ -139,20 +139,14 @@ impl ChartLocalization {
             .format_tick_mark(timestamp_ms, mark_type)
             .ok()
     }
-    pub fn format_axis_tick(&self, timestamp_ms: i64, previous_label: &str) -> Option<String> {
-        let mark_type = if previous_label.contains(':') {
-            if self.options.seconds_visible {
-                TickMarkType::TimeWithSeconds
-            } else {
-                TickMarkType::Time
-            }
-        } else if previous_label.contains('/') && previous_label.len() == 7 {
-            TickMarkType::Month
-        } else if previous_label.contains('/') || previous_label.contains('-') {
-            TickMarkType::DayOfMonth
-        } else {
-            TickMarkType::Year
-        };
+    pub fn format_axis_tick(&self, timestamp_ms: i64, weight: TickMarkWeight) -> Option<String> {
+        let mark_type = crate::tick_mark_formatter::tick_mark_type(
+            weight,
+            crate::tick_mark_formatter::TickMarkFormatOptions {
+                time_visible: self.options.time_visible,
+                seconds_visible: self.options.seconds_visible,
+            },
+        );
         self.format_tick_mark(timestamp_ms, mark_type)
     }
 }
@@ -195,6 +189,33 @@ mod options_tests {
                 .contains("ene")
         );
         assert_ne!(localization.revision(), 0);
+    }
+
+    #[test]
+    fn axis_tick_formatting_uses_the_explicit_upstream_weight_not_legacy_label_text() {
+        let localization = ChartLocalization::new(LocalizationOptions {
+            locale: "es-AR".to_owned(),
+            time_visible: true,
+            seconds_visible: true,
+            ..LocalizationOptions::default()
+        })
+        .unwrap();
+        let timestamp = 1_704_067_200_000;
+        assert!(
+            localization
+                .format_axis_tick(timestamp, TickMarkWeight::Month)
+                .unwrap()
+                .to_lowercase()
+                .contains("ene")
+        );
+        assert_eq!(
+            localization.format_axis_tick(timestamp, TickMarkWeight::Minute5),
+            Some("00:00".to_owned())
+        );
+        assert_eq!(
+            localization.format_axis_tick(timestamp, TickMarkWeight::Year),
+            Some("2024".to_owned())
+        );
     }
 
     #[test]

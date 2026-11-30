@@ -30,6 +30,7 @@ pub struct TimeAxisTick {
     pub timestamp_ms: i64,
     pub coordinate: f64,
     pub label: String,
+    pub weight: crate::time::TickMarkWeight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -223,6 +224,8 @@ pub fn time_axis_ticks(
         .max(1);
 
     let mut ticks = Vec::with_capacity(target_labels + 1);
+    let timestamps: Vec<i64> = points.iter().map(|point| point.timestamp_ms()).collect();
+    let weights = crate::time::fill_tick_mark_weights_milliseconds(&timestamps, visible.first);
     let mut previous_bucket = None;
     let mut previous_timestamp = None;
     let mut last_coordinate: Option<f64> = None;
@@ -255,6 +258,7 @@ pub fn time_axis_ticks(
             timestamp_ms: timestamp,
             coordinate: x,
             label,
+            weight: weights[index],
         });
         last_coordinate = Some(x);
         previous_timestamp = Some(timestamp);

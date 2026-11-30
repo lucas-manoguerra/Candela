@@ -1052,7 +1052,7 @@ impl ChartScene<'_> {
             self.candlestick_points,
         );
         for (label, tick) in layer.time_axis_labels.iter_mut().zip(ticks.iter()) {
-            if let Some(formatted) = localization.format_axis_tick(tick.timestamp_ms, &tick.label) {
+            if let Some(formatted) = localization.format_axis_tick(tick.timestamp_ms, tick.weight) {
                 label.text = formatted;
             }
         }

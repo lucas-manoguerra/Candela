@@ -65,10 +65,10 @@ impl IcuDateTimeFormatter {
         .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
         let date_formatter = DateTimeFormatter::try_new(locale_id.clone().into(), YMD::medium())
             .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
-        let time_formatter = NoCalendarFormatter::try_new(locale_id.clone().into(), T::short())
+        let time_formatter = NoCalendarFormatter::try_new(locale_id.clone().into(), T::hm())
             .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
         let time_with_seconds_formatter =
-            NoCalendarFormatter::try_new(locale_id.clone().into(), T::medium())
+            NoCalendarFormatter::try_new(locale_id.clone().into(), T::hms())
                 .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
         Ok(Self {
             locale: locale_id,
