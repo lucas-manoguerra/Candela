@@ -1,10 +1,12 @@
 # apex-chart
 
-`apex-chart` is a framework-independent Rust charting core. It owns chart data,
+`apex-chart` is an internal Rust-native reimplementation targeting complete behavioral parity with TradingView Lightweight Charts v5.3.0. The upstream reference is pinned to tag v5.3.0 at commit 0bad38a070220e6315aa779bb80483fe97cf6d1b. The current crate is an architectural foundation, not yet complete feature parity. It owns chart data,
 time/price scales, viewport state, layout, interaction semantics, hit testing,
 autoscaling, scene composition, and renderer-neutral geometry. The host
 application owns market-data providers and adapts native scene output to a UI or
 graphics backend.
+
+The data_layer module is the first native implementation slice for normalized series rows, whitespace, shared time indexing, and update responses. It is not yet the ChartModel data owner and does not yet cover complete v5.3 time-scale behavior or custom horizontal-scale plugins. Those remain explicit parity work.
 
 The core has no dependency on `egui`, `eframe`, `wgpu`, or application-domain
 modules. Renderer adapters should consume `ChartScene`, `ChartLayout`,

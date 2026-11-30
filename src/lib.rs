@@ -5,6 +5,7 @@ pub use chart_model::{ChartModel, ChartModelError};
 pub mod axes;
 pub mod chart_model;
 pub mod coordinates;
+pub mod data_layer;
 pub mod histogram;
 pub mod hit_testing;
 pub mod horizontal_viewport;
