@@ -1,24 +1,210 @@
+use crate::axes::{
+    PriceAxisConfig, TimeAxisConfig, VolumeAxisConfig, format_price_axis_label, price_axis_ticks,
+    time_axis_ticks, volume_axis_ticks,
+};
+use crate::chart_model::ChartModel;
+use crate::coordinates::{ScreenPoint, VisibleRange, screen_to_chart_point};
+use crate::histogram::HistogramPoint;
+use crate::horizontal_viewport::HorizontalViewport;
+use crate::layout::ChartLayout;
+use crate::price_scale::PriceScaleType;
+use crate::rendering::{CandleRender, VolumeBarRender};
+use crate::series::CandlestickPoint;
+use crate::series::SeriesId;
+use crate::series_collection::ChartSeriesRef;
+use crate::series_rendering::{SeriesRenderContext, SeriesRenderStyle, build_series_render_data};
+use crate::vertical_viewport::VerticalViewport;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartViewportSnapshot {
+    horizontal: HorizontalViewport,
+    vertical: VerticalViewport,
+}
+
+impl ChartViewportSnapshot {
+    pub fn new(horizontal: HorizontalViewport, vertical: VerticalViewport) -> Self {
+        Self {
+            horizontal,
+            vertical,
+        }
+    }
+
+    pub fn visible_range(&self, last_logical_index: Option<usize>, width: f64) -> VisibleRange {
+        let Some(last) = last_logical_index else {
+            return VisibleRange::empty();
+        };
+        let Some(range) = self.horizontal.visible_range(Some(last), width) else {
+            return VisibleRange::empty();
+        };
+        let Some(indices) = range.visible_indices(last.saturating_add(1)) else {
+            return VisibleRange::empty();
+        };
+        VisibleRange::new(*indices.start(), *indices.end())
+    }
+
+    pub fn logical_to_screen(&self, logical: f64, last: Option<usize>, width: f64) -> f64 {
+        self.horizontal
+            .logical_to_coordinate(logical, last, width)
+            .unwrap_or(width / 2.0)
+    }
+
+    pub fn candle_spacing(&self) -> f64 {
+        self.horizontal.bar_spacing()
+    }
+    pub fn screen_to_logical(&self, x: f64, last: Option<usize>, width: f64) -> f64 {
+        self.horizontal
+            .coordinate_to_logical(x, last, width)
+            .unwrap_or_default()
+    }
+
+    pub fn zoom_x(&self) -> f64 {
+        self.horizontal.bar_spacing() / crate::horizontal_viewport::DEFAULT_BAR_SPACING
+    }
+
+    pub fn scale_value_to_price(&self, value: f64) -> Option<f64> {
+        self.vertical
+            .scale_type()
+            .from_scale_value(value, self.vertical.percentage_base())
+    }
+
+    pub fn price_to_scale_value(&self, price: f64) -> Option<f64> {
+        self.vertical.to_scale_value(price)
+    }
+
+    pub fn price_at_coordinate(&self, y: f64, top: f64, bottom: f64) -> Option<f64> {
+        self.vertical.coordinate_to_value(y, top, bottom)
+    }
+
+    pub fn price_to_coordinate(&self, price: f64, top: f64, bottom: f64) -> Option<f64> {
+        self.vertical.value_to_coordinate(price, top, bottom)
+    }
+
+    pub fn zoom_y(&self) -> f64 {
+        self.vertical.zoom()
+    }
+    pub fn offset_y(&self) -> f64 {
+        self.vertical.offset()
+    }
+    pub fn price_scale_type(&self) -> PriceScaleType {
+        self.vertical.scale_type()
+    }
+    pub fn price_scale_percentage_base(&self) -> Option<f64> {
+        self.vertical.percentage_base()
+    }
+    pub fn price_scale_inverted(&self) -> bool {
+        self.vertical.is_inverted()
+    }
+}
+
 use crate::rendering::RenderColor;
 
 #[derive(Debug, Clone)]
 pub struct PriceAxisLabel {
     pub text: String,
+    pub x: f32,
     pub y: f32,
+    pub color: RenderColor,
 }
 
 #[derive(Debug, Clone)]
 pub struct TimeAxisLabel {
     pub text: String,
     pub x: f32,
+    pub y: f32,
+    pub color: RenderColor,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
+pub struct VolumeAxisLabel {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub color: RenderColor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AxisTickMarkRender {
+    pub start_x: f32,
+    pub start_y: f32,
+    pub end_x: f32,
+    pub end_y: f32,
+    pub color: RenderColor,
+    pub width: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceRender {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub color: RenderColor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DividerRender {
+    pub start_x: f32,
+    pub start_y: f32,
+    pub end_x: f32,
+    pub end_y: f32,
+    pub color: RenderColor,
+    pub width: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridLineRender {
+    pub start_x: f32,
+    pub start_y: f32,
+    pub end_x: f32,
+    pub end_y: f32,
+    pub color: RenderColor,
+    pub width: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct CurrentPriceMarker {
+    pub price: f64,
+    pub y: f32,
+    pub line_start_x: f32,
+    pub line_end_x: f32,
+    pub axis_marker_left: f32,
+    pub axis_marker_right: f32,
+    pub axis_marker_top: f32,
+    pub axis_marker_bottom: f32,
+    pub label: String,
+    pub color: RenderColor,
+    pub line_color: RenderColor,
+    pub line_width: f32,
+    pub marker_corner_radius: u8,
+    pub label_font_size: f32,
+    pub label_color: RenderColor,
+}
+
+#[derive(Debug, Clone)]
 pub struct CrosshairRender {
     pub x: f32,
     pub y: f32,
+    pub plot_left: f32,
+    pub plot_right: f32,
+    pub plot_top: f32,
+    pub plot_bottom: f32,
+    pub price_marker_left: f32,
+    pub price_marker_right: f32,
+    pub price_marker_top: f32,
+    pub price_marker_bottom: f32,
+    pub time_marker_left: f32,
+    pub time_marker_right: f32,
+    pub time_marker_top: f32,
+    pub time_marker_bottom: f32,
     pub price: f64,
     pub index: usize,
+    pub price_label: String,
+    pub time_label: String,
     pub color: RenderColor,
+    pub line_width: f32,
+    pub marker_corner_radius: u8,
+    pub label_font_size: f32,
+    pub label_color: RenderColor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -61,6 +247,315 @@ impl InvalidationMask {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time_point::TimePoint;
+
+    fn sample_scene<'a>(
+        candles: &'a [CandlestickPoint],
+        volumes: &'a [HistogramPoint],
+    ) -> ChartScene<'a> {
+        let mut vertical = VerticalViewport::new();
+        assert!(vertical.set_reference(10.0, 102.0));
+        ChartScene {
+            candlestick_points: candles,
+            histogram_points: volumes,
+            viewport: ChartViewportSnapshot::new(HorizontalViewport::new(), vertical),
+            price_range: 10.0,
+            center_price: 102.0,
+            price_tick_size: 0.01,
+            max_volume: 1_000.0,
+            candle_count: candles.len(),
+            screen_width: 500.0,
+            screen_height: 400.0,
+            crosshair_pos: None,
+            invalidation_mask: InvalidationMask::none(),
+            series_style: SeriesRenderStyle::default(),
+        }
+    }
+
+    #[test]
+    fn scene_builder_accepts_a_custom_series_style() {
+        let style = SeriesRenderStyle {
+            candle_width_ratio: 0.75,
+            ..SeriesRenderStyle::default()
+        };
+        let scene = ChartScene::empty().with_series_style(style);
+        assert_eq!(scene.series_style, style);
+    }
+
+    #[test]
+    fn scene_series_style_flows_into_candle_and_volume_render_data() {
+        let time_a = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let time_b = TimePoint::new(60_000, 120_000, 60_000).unwrap();
+        let candles = [
+            CandlestickPoint::new(time_a, 100.0, 105.0, 99.0, 103.0).unwrap(),
+            CandlestickPoint::new(time_b, 103.0, 108.0, 99.0, 101.0).unwrap(),
+        ];
+        let volumes = [
+            HistogramPoint::new(time_a, 500.0).unwrap(),
+            HistogramPoint::new(time_b, 700.0).unwrap(),
+        ];
+        let mut scene = sample_scene(&candles, &volumes);
+        scene.series_style = SeriesRenderStyle {
+            bullish_color: RenderColor::rgba(1, 2, 3, 255),
+            bearish_color: RenderColor::rgba(4, 5, 6, 255),
+            bullish_volume_color: RenderColor::rgba(7, 8, 9, 90),
+            bearish_volume_color: RenderColor::rgba(10, 11, 12, 90),
+            candle_width_ratio: 0.8,
+            min_candle_width: 2.0,
+            max_candle_width: 30.0,
+            wick_width: 2.5,
+        };
+
+        let layout = ChartLayout::compute(500.0, 400.0);
+        let layer = scene.build_series_layer(&layout);
+
+        assert_eq!(layer.candles.len(), 2);
+        assert_eq!(layer.candles[0].color, scene.series_style.bullish_color);
+        assert_eq!(layer.candles[1].color, scene.series_style.bearish_color);
+        assert_eq!(layer.candles[0].wick_width, 2.5);
+        assert_eq!(
+            layer.volume_bars[0].color,
+            scene.series_style.bullish_volume_color
+        );
+        assert_eq!(
+            layer.volume_bars[1].color,
+            scene.series_style.bearish_volume_color
+        );
+    }
+
+    #[test]
+    fn viewport_snapshot_preserves_core_axis_state_for_rendering() {
+        let mut horizontal = HorizontalViewport::new();
+        assert!(horizontal.set_bar_spacing(12.0));
+        assert!(horizontal.set_right_offset(2.0));
+        let mut vertical = VerticalViewport::new();
+        assert!(vertical.set_zoom_preserving_auto_scale(1.5));
+        assert!(vertical.set_offset_preserving_auto_scale(0.25));
+        vertical.set_inverted(true);
+        let snapshot = ChartViewportSnapshot::new(horizontal, vertical);
+
+        assert_eq!(snapshot.candle_spacing(), 12.0);
+        assert_eq!(snapshot.zoom_x(), 0.6);
+        assert_eq!(snapshot.zoom_y(), 1.5);
+        assert_eq!(snapshot.offset_y(), 0.25);
+        assert!(snapshot.price_scale_inverted());
+        let x = snapshot.logical_to_screen(10.0, Some(20), 400.0);
+        assert!((snapshot.screen_to_logical(x, Some(20), 400.0) - 10.0).abs() < 1e-10);
+        assert!(!snapshot.visible_range(Some(20), 400.0).is_empty());
+    }
+
+    #[test]
+    fn overlay_layer_composes_all_axis_labels_and_crosshair_in_core() {
+        let time_a = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let time_b = TimePoint::new(60_000, 120_000, 60_000).unwrap();
+        let candles = [
+            CandlestickPoint::new(time_a, 100.0, 105.0, 99.0, 103.0).unwrap(),
+            CandlestickPoint::new(time_b, 103.0, 108.0, 102.0, 106.0).unwrap(),
+        ];
+        let volumes = [
+            HistogramPoint::new(time_a, 500.0).unwrap(),
+            HistogramPoint::new(time_b, 700.0).unwrap(),
+        ];
+        let mut scene = sample_scene(&candles, &volumes);
+        scene.crosshair_pos = Some(ScreenPoint { x: 100.0, y: 100.0 });
+        let layout = ChartLayout::compute(500.0, 400.0);
+
+        let overlay = scene.build_overlay_layer(&layout);
+
+        assert!(!overlay.price_axis_labels.is_empty());
+        assert!(!overlay.time_axis_labels.is_empty());
+        assert!(!overlay.volume_axis_labels.is_empty());
+        assert!(
+            overlay
+                .price_axis_labels
+                .iter()
+                .all(|label| { label.color == RenderColor::rgba(92, 101, 114, 255) })
+        );
+        assert!(
+            overlay
+                .time_axis_labels
+                .iter()
+                .all(|label| { label.color == RenderColor::rgba(92, 101, 114, 255) })
+        );
+        assert!(
+            overlay
+                .volume_axis_labels
+                .iter()
+                .all(|label| { label.color == RenderColor::rgba(112, 120, 132, 255) })
+        );
+        assert!(overlay.price_axis_tick_marks.iter().all(|mark| {
+            mark.color == RenderColor::rgba(191, 198, 208, 255) && mark.width == 1.0
+        }));
+        assert!(overlay.grid_lines.iter().all(|line| {
+            line.color == RenderColor::rgba(232, 236, 242, 255) && line.width == 1.0
+        }));
+        assert!(
+            overlay
+                .price_axis_labels
+                .iter()
+                .all(|label| label.x == (layout.price_axis_right.left + 9.0) as f32)
+        );
+        assert!(
+            overlay
+                .volume_axis_labels
+                .iter()
+                .all(|label| label.x == (layout.price_axis_right.left + 9.0) as f32)
+        );
+        assert!(
+            overlay
+                .time_axis_labels
+                .iter()
+                .all(|label| label.y == (layout.time_axis.top + 7.0) as f32)
+        );
+        assert_eq!(
+            overlay.price_axis_tick_marks.len(),
+            overlay.price_axis_labels.len()
+        );
+        assert_eq!(
+            overlay.time_axis_tick_marks.len(),
+            overlay.time_axis_labels.len()
+        );
+        assert!(overlay.price_axis_tick_marks.iter().all(|mark| {
+            mark.start_x.is_finite()
+                && mark.start_y.is_finite()
+                && mark.end_x.is_finite()
+                && mark.end_y.is_finite()
+                && mark.end_x > mark.start_x
+                && mark.start_y == mark.end_y
+        }));
+        assert!(overlay.time_axis_tick_marks.iter().all(|mark| {
+            mark.start_x.is_finite()
+                && mark.start_y.is_finite()
+                && mark.end_x.is_finite()
+                && mark.end_y.is_finite()
+                && mark.end_y > mark.start_y
+                && mark.start_x == mark.end_x
+        }));
+        assert!(overlay.price_axis_labels.iter().all(|label| {
+            label
+                .text
+                .chars()
+                .any(|character| character.is_ascii_digit())
+                && label.y >= layout.plot.top as f32
+                && label.y <= layout.plot.bottom as f32
+        }));
+        assert!(overlay.time_axis_labels.iter().all(|label| {
+            !label.text.is_empty()
+                && label.x >= layout.plot.left as f32
+                && label.x <= layout.plot.right as f32
+        }));
+        assert!(overlay.volume_axis_labels.iter().all(|label| {
+            !label.text.is_empty()
+                && label.y >= layout.volume_panel.top as f32
+                && label.y <= layout.volume_panel.bottom as f32
+        }));
+        assert_eq!(overlay.surfaces.len(), 4);
+        assert_eq!(overlay.dividers.len(), 3);
+        assert!(
+            overlay
+                .surfaces
+                .iter()
+                .all(|surface| surface.left.is_finite()
+                    && surface.top.is_finite()
+                    && surface.right > surface.left
+                    && surface.bottom > surface.top)
+        );
+        assert!(overlay.dividers.iter().all(|line| line.start_x.is_finite()
+            && line.start_y.is_finite()
+            && line.end_x.is_finite()
+            && line.end_y.is_finite()
+            && line.width > 0.0));
+        assert!(!overlay.grid_lines.is_empty());
+        assert!(overlay.grid_lines.iter().all(|line| {
+            line.start_x.is_finite()
+                && line.start_y.is_finite()
+                && line.end_x.is_finite()
+                && line.end_y.is_finite()
+                && line.start_x >= layout.plot.left as f32
+                && line.end_x <= layout.plot.right as f32
+                && line.start_y >= layout.plot.top as f32
+                && line.end_y <= layout.volume_panel.bottom as f32
+        }));
+        assert!(overlay.crosshair.is_some());
+        let marker = overlay.current_price_marker.as_ref().unwrap();
+        assert_eq!(marker.price, 106.0);
+        assert!(!marker.label.is_empty());
+        assert!(marker.y >= layout.plot.top as f32 && marker.y <= layout.plot.bottom as f32);
+        assert_eq!(marker.line_start_x, layout.plot.left as f32);
+        assert_eq!(marker.line_end_x, layout.plot.right as f32);
+        assert_eq!(
+            marker.axis_marker_left,
+            layout.price_axis_right.left as f32 + 1.0
+        );
+        assert_eq!(
+            marker.axis_marker_right,
+            layout.price_axis_right.right as f32 - 1.0
+        );
+        assert_eq!(marker.axis_marker_top, marker.y - 9.0);
+        assert_eq!(marker.axis_marker_bottom, marker.y + 9.0);
+        assert_eq!(marker.line_color.alpha, 150);
+        assert_eq!(marker.line_width, 1.0);
+        assert_eq!(marker.marker_corner_radius, 2);
+        assert_eq!(marker.label_font_size, 11.0);
+        assert_eq!(marker.label_color, RenderColor::rgba(255, 255, 255, 255));
+    }
+
+    #[test]
+    fn crosshair_render_contains_core_price_and_time_labels() {
+        let time_a = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let time_b = TimePoint::new(60_000, 120_000, 60_000).unwrap();
+        let candles = [
+            CandlestickPoint::new(time_a, 100.0, 105.0, 99.0, 103.0).unwrap(),
+            CandlestickPoint::new(time_b, 103.0, 108.0, 102.0, 106.0).unwrap(),
+        ];
+        let volumes = [
+            HistogramPoint::new(time_a, 500.0).unwrap(),
+            HistogramPoint::new(time_b, 700.0).unwrap(),
+        ];
+        let mut scene = sample_scene(&candles, &volumes);
+        scene.crosshair_pos = Some(ScreenPoint { x: 100.0, y: 100.0 });
+        let layout = ChartLayout::compute(500.0, 400.0);
+        let crosshair = scene.build_crosshair_render(&layout).unwrap();
+        assert!(crosshair.price.is_finite());
+        assert_eq!(crosshair.index, 0);
+        assert!(!crosshair.price_label.is_empty());
+        assert_eq!(crosshair.time_label, "01/01 00:00");
+        assert_eq!(
+            crosshair.price_marker_left,
+            layout.price_axis_right.left as f32 + 1.0
+        );
+        assert_eq!(
+            crosshair.price_marker_right,
+            layout.price_axis_right.right as f32 - 1.0
+        );
+        assert_eq!(crosshair.plot_left, layout.plot.left as f32);
+        assert_eq!(crosshair.plot_right, layout.plot.right as f32);
+        assert_eq!(crosshair.plot_top, layout.plot.top as f32);
+        assert_eq!(crosshair.plot_bottom, layout.volume_panel.bottom as f32);
+        assert_eq!(crosshair.price_marker_top, crosshair.y - 9.0);
+        assert_eq!(crosshair.price_marker_bottom, crosshair.y + 9.0);
+        assert_eq!(crosshair.line_width, 1.0);
+        assert_eq!(crosshair.marker_corner_radius, 2);
+        assert_eq!(crosshair.label_font_size, 11.0);
+        assert_eq!(crosshair.label_color, RenderColor::rgba(255, 255, 255, 255));
+        assert!(crosshair.time_marker_left < crosshair.time_marker_right);
+        assert!(crosshair.time_marker_top < crosshair.time_marker_bottom);
+        assert!(crosshair.time_marker_left >= layout.time_axis.left as f32 - 55.0);
+    }
+
+    #[test]
+    fn crosshair_render_rejects_missing_or_outside_pointer() {
+        let scene = ChartScene::empty();
+        let layout = ChartLayout::compute(500.0, 400.0);
+        assert!(scene.build_crosshair_render(&layout).is_none());
+
+        let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let candles = [CandlestickPoint::new(time, 100.0, 105.0, 99.0, 103.0).unwrap()];
+        let volumes = [HistogramPoint::new(time, 500.0).unwrap()];
+        let mut scene = sample_scene(&candles, &volumes);
+        scene.crosshair_pos = Some(ScreenPoint { x: -1.0, y: 100.0 });
+        assert!(scene.build_crosshair_render(&layout).is_none());
+    }
 
     #[test]
     fn invalidation_mask_merges_by_severity() {
@@ -85,5 +580,646 @@ mod tests {
         assert_eq!(InvalidationMask::none().merge(mask), mask);
         assert!(InvalidationMask::none().is_none());
         assert!(!mask.is_none());
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RenderLayer {
+    pub candles: Vec<CandleRender>,
+    pub volume_bars: Vec<VolumeBarRender>,
+    pub price_axis_labels: Vec<PriceAxisLabel>,
+    pub time_axis_labels: Vec<TimeAxisLabel>,
+    pub volume_axis_labels: Vec<VolumeAxisLabel>,
+    pub price_axis_tick_marks: Vec<AxisTickMarkRender>,
+    pub time_axis_tick_marks: Vec<AxisTickMarkRender>,
+    pub surfaces: Vec<SurfaceRender>,
+    pub dividers: Vec<DividerRender>,
+    pub grid_lines: Vec<GridLineRender>,
+    pub current_price_marker: Option<CurrentPriceMarker>,
+    pub crosshair: Option<CrosshairRender>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartSceneConfig {
+    pub price_tick_size: f64,
+    pub screen_width: f64,
+    pub screen_height: f64,
+    pub crosshair_pos: Option<ScreenPoint>,
+    pub invalidation_mask: InvalidationMask,
+    pub series_style: SeriesRenderStyle,
+    pub max_volume: Option<f64>,
+}
+
+impl Default for ChartSceneConfig {
+    fn default() -> Self {
+        Self {
+            price_tick_size: 0.01,
+            screen_width: 0.0,
+            screen_height: 0.0,
+            crosshair_pos: None,
+            invalidation_mask: InvalidationMask::none(),
+            series_style: SeriesRenderStyle::default(),
+            max_volume: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartSceneModelError {
+    UnknownCandlestickSeries(SeriesId),
+    UnknownHistogramSeries(SeriesId),
+    ExpectedCandlestickSeries(SeriesId),
+    ExpectedHistogramSeries(SeriesId),
+}
+
+#[derive(Debug, Clone)]
+pub struct ChartScene<'a> {
+    pub candlestick_points: &'a [CandlestickPoint],
+    pub histogram_points: &'a [HistogramPoint],
+    pub viewport: ChartViewportSnapshot,
+    pub price_range: f64,
+    pub center_price: f64,
+    pub price_tick_size: f64,
+    pub max_volume: f64,
+    pub candle_count: usize,
+    pub screen_width: f64,
+    pub screen_height: f64,
+    pub crosshair_pos: Option<ScreenPoint>,
+    pub invalidation_mask: InvalidationMask,
+    pub series_style: SeriesRenderStyle,
+}
+
+impl<'a> ChartScene<'a> {
+    pub fn from_model(
+        model: &'a ChartModel,
+        candlestick_id: SeriesId,
+        histogram_id: SeriesId,
+        config: ChartSceneConfig,
+    ) -> Result<Self, ChartSceneModelError> {
+        let candlestick_points = match model.series().series(candlestick_id) {
+            Some(ChartSeriesRef::Candlestick(series)) => series.points(),
+            Some(ChartSeriesRef::Histogram(_)) => {
+                return Err(ChartSceneModelError::ExpectedCandlestickSeries(
+                    candlestick_id,
+                ));
+            }
+            None => {
+                return Err(ChartSceneModelError::UnknownCandlestickSeries(
+                    candlestick_id,
+                ));
+            }
+        };
+        let histogram_points = match model.series().series(histogram_id) {
+            Some(ChartSeriesRef::Histogram(series)) => series.points(),
+            Some(ChartSeriesRef::Candlestick(_)) => {
+                return Err(ChartSceneModelError::ExpectedHistogramSeries(histogram_id));
+            }
+            None => return Err(ChartSceneModelError::UnknownHistogramSeries(histogram_id)),
+        };
+        let max_volume = config.max_volume.unwrap_or_else(|| {
+            histogram_points
+                .iter()
+                .map(|point| point.value())
+                .fold(0.0_f64, f64::max)
+        });
+
+        Ok(Self {
+            candlestick_points,
+            histogram_points,
+            viewport: ChartViewportSnapshot::new(
+                *model.horizontal_viewport(),
+                *model.vertical_viewport(),
+            ),
+            price_range: model.vertical_viewport().range(),
+            center_price: model.vertical_viewport().center(),
+            price_tick_size: config.price_tick_size,
+            max_volume,
+            candle_count: model.series().time_scale().len(),
+            screen_width: config.screen_width,
+            screen_height: config.screen_height,
+            crosshair_pos: config.crosshair_pos,
+            invalidation_mask: config.invalidation_mask,
+            series_style: config.series_style,
+        })
+    }
+
+    #[must_use]
+    pub fn with_series_style(mut self, style: SeriesRenderStyle) -> Self {
+        self.series_style = style;
+        self
+    }
+
+    pub fn set_series_style(&mut self, style: SeriesRenderStyle) {
+        self.series_style = style;
+    }
+
+    pub fn empty() -> Self {
+        Self {
+            candlestick_points: &[],
+            histogram_points: &[],
+            viewport: ChartViewportSnapshot::new(
+                HorizontalViewport::new(),
+                VerticalViewport::new(),
+            ),
+            price_range: 0.0,
+            center_price: 0.0,
+            price_tick_size: 0.01,
+            max_volume: 0.0,
+            candle_count: 0,
+            screen_width: 0.0,
+            screen_height: 0.0,
+            crosshair_pos: None,
+            invalidation_mask: InvalidationMask::none(),
+            series_style: SeriesRenderStyle::default(),
+        }
+    }
+}
+
+impl<'a> Default for ChartScene<'a> {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl ChartScene<'_> {
+    pub fn build_overlay_layer(&self, layout: &ChartLayout) -> RenderLayer {
+        if !layout.is_valid() {
+            return RenderLayer::default();
+        }
+
+        let price_ticks = price_axis_ticks(PriceAxisConfig {
+            top: layout.plot.top,
+            bottom: layout.plot.bottom,
+            center_price: self.center_price,
+            offset: self.viewport.offset_y(),
+            price_range: self.price_range,
+            zoom: self.viewport.zoom_y(),
+            minimum_tick: self.price_tick_size,
+            scale_type: self.viewport.price_scale_type(),
+            inverted: self.viewport.price_scale_inverted(),
+            percentage_base: self.viewport.price_scale_percentage_base(),
+        });
+        let time_ticks = time_axis_ticks(
+            TimeAxisConfig {
+                left: layout.plot.left,
+                right: layout.plot.right,
+                logical_count: self.candle_count,
+            },
+            &self.viewport,
+            self.candlestick_points,
+        );
+        let volume_ticks = volume_axis_ticks(VolumeAxisConfig {
+            top: layout.volume_panel.top,
+            bottom: layout.volume_panel.bottom,
+            max_volume: self.max_volume,
+        });
+
+        let price_axis_labels: Vec<_> = price_ticks
+            .into_iter()
+            .map(|tick| {
+                let value = if self.viewport.price_scale_type() == PriceScaleType::Percentage {
+                    tick.scale_value
+                } else {
+                    tick.value
+                };
+                PriceAxisLabel {
+                    text: format_price_axis_label(
+                        value,
+                        tick.label_step,
+                        self.price_tick_size,
+                        self.viewport.price_scale_type(),
+                    ),
+                    x: (layout.price_axis_right.left + 9.0) as f32,
+                    y: tick.coordinate as f32,
+                    color: RenderColor::rgba(92, 101, 114, 255),
+                }
+            })
+            .collect();
+        let time_axis_labels: Vec<_> = time_ticks
+            .into_iter()
+            .map(|tick| TimeAxisLabel {
+                text: tick.label,
+                x: tick.coordinate as f32,
+                y: (layout.time_axis.top + 7.0) as f32,
+                color: RenderColor::rgba(92, 101, 114, 255),
+            })
+            .collect();
+        let volume_axis_labels = volume_ticks
+            .into_iter()
+            .map(|tick| VolumeAxisLabel {
+                text: tick.label,
+                x: (layout.price_axis_right.left + 9.0) as f32,
+                y: tick.coordinate as f32,
+                color: RenderColor::rgba(112, 120, 132, 255),
+            })
+            .collect();
+        let price_axis_tick_marks = price_axis_labels
+            .iter()
+            .filter(|tick| tick.y >= layout.plot.top as f32 && tick.y <= layout.plot.bottom as f32)
+            .map(|tick| AxisTickMarkRender {
+                start_x: layout.plot.right as f32,
+                start_y: tick.y,
+                end_x: (layout.plot.right + 5.0) as f32,
+                end_y: tick.y,
+                color: RenderColor::rgba(191, 198, 208, 255),
+                width: 1.0,
+            })
+            .collect();
+        let time_axis_tick_marks = time_axis_labels
+            .iter()
+            .filter(|tick| tick.x >= layout.plot.left as f32 && tick.x <= layout.plot.right as f32)
+            .map(|tick| AxisTickMarkRender {
+                start_x: tick.x,
+                start_y: layout.time_axis.top as f32,
+                end_x: tick.x,
+                end_y: (layout.time_axis.top + 5.0) as f32,
+                color: RenderColor::rgba(191, 198, 208, 255),
+                width: 1.0,
+            })
+            .collect();
+        let surface = |rect: crate::layout::Rect, color: [u8; 4]| SurfaceRender {
+            left: rect.left as f32,
+            top: rect.top as f32,
+            right: rect.right as f32,
+            bottom: rect.bottom as f32,
+            color: RenderColor {
+                red: color[0],
+                green: color[1],
+                blue: color[2],
+                alpha: color[3],
+            },
+        };
+        let divider_color = RenderColor {
+            red: 220,
+            green: 225,
+            blue: 232,
+            alpha: 255,
+        };
+        let divider = |start_x, start_y, end_x, end_y| DividerRender {
+            start_x: start_x as f32,
+            start_y: start_y as f32,
+            end_x: end_x as f32,
+            end_y: end_y as f32,
+            color: divider_color,
+            width: 1.0,
+        };
+        let surfaces = vec![
+            surface(layout.full, [255, 255, 255, 255]),
+            surface(layout.volume_panel, [252, 253, 255, 255]),
+            surface(
+                crate::layout::Rect::new(
+                    layout.price_axis_right.left,
+                    layout.plot.top,
+                    layout.full.right,
+                    layout.volume_panel.bottom,
+                ),
+                [249, 250, 252, 255],
+            ),
+            surface(layout.time_axis, [249, 250, 252, 255]),
+        ];
+        let dividers = vec![
+            divider(
+                layout.plot.right,
+                layout.plot.top,
+                layout.plot.right,
+                layout.volume_panel.bottom,
+            ),
+            divider(
+                layout.plot.left,
+                layout.plot.bottom,
+                layout.full.right,
+                layout.plot.bottom,
+            ),
+            divider(
+                layout.plot.left,
+                layout.volume_panel.bottom,
+                layout.full.right,
+                layout.volume_panel.bottom,
+            ),
+        ];
+        let mut grid_lines = Vec::with_capacity(price_axis_labels.len() + time_axis_labels.len());
+        for tick in &price_axis_labels {
+            if tick.y >= layout.plot.top as f32 && tick.y <= layout.plot.bottom as f32 {
+                grid_lines.push(GridLineRender {
+                    start_x: layout.plot.left as f32,
+                    start_y: tick.y,
+                    end_x: layout.plot.right as f32,
+                    end_y: tick.y,
+                    color: RenderColor::rgba(232, 236, 242, 255),
+                    width: 1.0,
+                });
+            }
+        }
+        for tick in &time_axis_labels {
+            if tick.x >= layout.plot.left as f32 && tick.x <= layout.plot.right as f32 {
+                grid_lines.push(GridLineRender {
+                    start_x: tick.x,
+                    start_y: layout.plot.top as f32,
+                    end_x: tick.x,
+                    end_y: layout.volume_panel.bottom as f32,
+                    color: RenderColor::rgba(232, 236, 242, 255),
+                    width: 1.0,
+                });
+            }
+        }
+        RenderLayer {
+            price_axis_labels,
+            time_axis_labels,
+            volume_axis_labels,
+            price_axis_tick_marks,
+            time_axis_tick_marks,
+            surfaces,
+            dividers,
+            grid_lines,
+            current_price_marker: self.build_current_price_marker(layout),
+            crosshair: self.build_crosshair_render(layout),
+            ..RenderLayer::default()
+        }
+    }
+
+    pub fn build_current_price_marker(&self, layout: &ChartLayout) -> Option<CurrentPriceMarker> {
+        let candle = self.candlestick_points.last()?;
+        let price = candle.close();
+        let y = self
+            .viewport
+            .price_to_coordinate(price, layout.plot.top, layout.plot.bottom)?;
+        if !y.is_finite() || y < layout.plot.top || y > layout.plot.bottom {
+            return None;
+        }
+        let scale_value = self.viewport.price_to_scale_value(price)?;
+        let label_value = if self.viewport.price_scale_type() == PriceScaleType::Percentage {
+            scale_value
+        } else {
+            price
+        };
+        let color = if candle.close() >= candle.open() {
+            RenderColor::rgba(8, 153, 129, 255)
+        } else {
+            RenderColor::rgba(242, 54, 69, 255)
+        };
+        Some(CurrentPriceMarker {
+            price,
+            y: y as f32,
+            line_start_x: layout.plot.left as f32,
+            line_end_x: layout.plot.right as f32,
+            axis_marker_left: layout.price_axis_right.left as f32 + 1.0,
+            axis_marker_right: layout.price_axis_right.right as f32 - 1.0,
+            axis_marker_top: y as f32 - 9.0,
+            axis_marker_bottom: y as f32 + 9.0,
+            label: format_price_axis_label(
+                label_value,
+                self.price_tick_size,
+                self.price_tick_size,
+                self.viewport.price_scale_type(),
+            ),
+            color,
+            line_color: RenderColor::rgba(color.red, color.green, color.blue, 150),
+            line_width: 1.0,
+            marker_corner_radius: 2,
+            label_font_size: 11.0,
+            label_color: RenderColor::rgba(255, 255, 255, 255),
+        })
+    }
+
+    pub fn build_crosshair_render(&self, layout: &ChartLayout) -> Option<CrosshairRender> {
+        let screen = self.crosshair_pos?;
+        if !layout.plot.is_valid()
+            || self.candlestick_points.is_empty()
+            || self.candle_count == 0
+            || !self.price_range.is_finite()
+            || self.price_range <= 0.0
+            || !self.center_price.is_finite()
+        {
+            return None;
+        }
+
+        let point = screen_to_chart_point(screen, layout.plot.left, layout.plot.top);
+        if !point.x.is_finite()
+            || !point.y.is_finite()
+            || point.x < 0.0
+            || point.x > layout.plot_width()
+            || point.y < 0.0
+            || point.y > layout.plot_height()
+        {
+            return None;
+        }
+
+        let price = self
+            .viewport
+            .price_at_coordinate(point.y, 0.0, layout.plot_height())?;
+        let scale_value = self.viewport.price_to_scale_value(price)?;
+        let logical = self.viewport.screen_to_logical(
+            point.x,
+            self.candle_count.checked_sub(1),
+            layout.plot_width(),
+        );
+        if !logical.is_finite() {
+            return None;
+        }
+        let price_label_value = if self.viewport.price_scale_type() == PriceScaleType::Percentage {
+            scale_value
+        } else {
+            price
+        };
+        let price_label = format_price_axis_label(
+            price_label_value,
+            self.price_tick_size,
+            self.price_tick_size,
+            self.viewport.price_scale_type(),
+        );
+        let time_label = crate::time_scale::TimeScale::format_logical_time_label(
+            self.candlestick_points,
+            logical,
+        );
+        let time_axis_width = layout.time_axis.right - layout.time_axis.left;
+        let time_center = if time_axis_width >= 112.0 {
+            screen
+                .x
+                .clamp(layout.time_axis.left + 56.0, layout.time_axis.right - 56.0)
+        } else {
+            (layout.time_axis.left + layout.time_axis.right) * 0.5
+        };
+        Some(CrosshairRender {
+            x: screen.x as f32,
+            y: screen.y as f32,
+            plot_left: layout.plot.left as f32,
+            plot_right: layout.plot.right as f32,
+            plot_top: layout.plot.top as f32,
+            plot_bottom: layout.volume_panel.bottom as f32,
+            price_marker_left: layout.price_axis_right.left as f32 + 1.0,
+            price_marker_right: layout.price_axis_right.right as f32 - 1.0,
+            price_marker_top: screen.y as f32 - 9.0,
+            price_marker_bottom: screen.y as f32 + 9.0,
+            time_marker_left: time_center as f32 - 55.0,
+            time_marker_right: time_center as f32 + 55.0,
+            time_marker_top: layout.time_axis.top as f32 + 3.0,
+            time_marker_bottom: layout.time_axis.bottom as f32 - 3.0,
+            price,
+            index: logical.round().clamp(0.0, (self.candle_count - 1) as f64) as usize,
+            price_label,
+            time_label,
+            color: RenderColor::rgba(104, 116, 132, 255),
+            line_width: 1.0,
+            marker_corner_radius: 2,
+            label_font_size: 11.0,
+            label_color: RenderColor::rgba(255, 255, 255, 255),
+        })
+    }
+
+    pub fn build_series_layer(&self, layout: &ChartLayout) -> RenderLayer {
+        if self.candlestick_points.is_empty()
+            || self.histogram_points.len() != self.candlestick_points.len()
+            || !self.price_range.is_finite()
+            || self.price_range <= 0.0
+            || !self.center_price.is_finite()
+        {
+            return RenderLayer::default();
+        }
+
+        let plot_width = layout.plot_width();
+        let visible = self
+            .viewport
+            .visible_range(self.candle_count.checked_sub(1), plot_width);
+        if visible.is_empty() {
+            return RenderLayer::default();
+        }
+
+        let first_center_x = self.viewport.logical_to_screen(
+            visible.first as f64,
+            self.candle_count.checked_sub(1),
+            plot_width,
+        ) + layout.plot.left;
+        let (candles, volume_bars) = build_series_render_data(
+            self.candlestick_points,
+            self.histogram_points,
+            SeriesRenderContext {
+                visible_range: visible,
+                first_center_x,
+                bar_spacing: self.viewport.candle_spacing(),
+                plot_top: layout.plot.top,
+                plot_height: layout.plot_height(),
+                volume_panel_height: layout.volume_panel.height(),
+                volume_panel_bottom: layout.volume_panel.bottom,
+                price_range: self.price_range,
+                center_scale_value: self.center_price,
+                zoom_y: self.viewport.zoom_y(),
+                offset_y: self.viewport.offset_y(),
+                price_scale_type: self.viewport.price_scale_type(),
+                percentage_base: self.viewport.price_scale_percentage_base(),
+                inverted: self.viewport.price_scale_inverted(),
+                max_volume: self.max_volume,
+                style: self.series_style,
+            },
+        );
+
+        RenderLayer {
+            candles,
+            volume_bars,
+            ..RenderLayer::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod model_scene_tests {
+    use super::*;
+    use crate::chart_model::ChartModel;
+    use crate::histogram::{HistogramPoint, HistogramSeries};
+    use crate::series::{CandlestickPoint, CandlestickSeries};
+    use crate::time_point::TimePoint;
+
+    #[test]
+    fn scene_is_composed_from_native_model_series() {
+        let candle_id = SeriesId::new(1);
+        let volume_id = SeriesId::new(2);
+        let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let candle = CandlestickPoint::new(time, 10.0, 12.0, 9.0, 11.0).unwrap();
+        let volume = HistogramPoint::new(time, 450.0).unwrap();
+        let mut candle_series = CandlestickSeries::new(candle_id);
+        candle_series.replace_all([candle]).unwrap();
+        let mut volume_series = HistogramSeries::new(volume_id);
+        volume_series.replace_all([volume]).unwrap();
+        let mut model = ChartModel::new();
+        assert!(model.vertical_viewport_mut().set_reference(5.0, 10.5));
+        assert!(model.horizontal_viewport_mut().set_bar_spacing(14.0));
+        model.add_series(candle_series).unwrap();
+        model.add_histogram_series(volume_series).unwrap();
+
+        let scene = ChartScene::from_model(
+            &model,
+            candle_id,
+            volume_id,
+            ChartSceneConfig {
+                screen_width: 640.0,
+                screen_height: 480.0,
+                ..ChartSceneConfig::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(scene.candlestick_points, &[candle]);
+        assert_eq!(scene.histogram_points, &[volume]);
+        assert_eq!(scene.candle_count, 1);
+        assert_eq!(scene.max_volume, 450.0);
+        assert_eq!(scene.screen_width, 640.0);
+        assert_eq!(scene.center_price, 10.5);
+        assert_eq!(scene.price_range, 5.0);
+        assert_eq!(scene.viewport.candle_spacing(), 14.0);
+    }
+
+    #[test]
+    fn scene_config_can_preserve_a_visible_window_volume_scale() {
+        let candle_id = SeriesId::new(1);
+        let volume_id = SeriesId::new(2);
+        let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let candle = CandlestickPoint::new(time, 10.0, 12.0, 9.0, 11.0).unwrap();
+        let volume = HistogramPoint::new(time, 450.0).unwrap();
+        let mut candle_series = CandlestickSeries::new(candle_id);
+        candle_series.replace_all([candle]).unwrap();
+        let mut volume_series = HistogramSeries::new(volume_id);
+        volume_series.replace_all([volume]).unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(candle_series).unwrap();
+        model.add_histogram_series(volume_series).unwrap();
+
+        let scene = ChartScene::from_model(
+            &model,
+            candle_id,
+            volume_id,
+            ChartSceneConfig {
+                max_volume: Some(125.0),
+                ..ChartSceneConfig::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(scene.max_volume, 125.0);
+    }
+
+    #[test]
+    fn scene_model_constructor_rejects_wrong_series_kinds() {
+        let candle_id = SeriesId::new(1);
+        let volume_id = SeriesId::new(2);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(candle_id)).unwrap();
+        model
+            .add_histogram_series(HistogramSeries::new(volume_id))
+            .unwrap();
+
+        assert_eq!(
+            ChartScene::from_model(&model, volume_id, candle_id, ChartSceneConfig::default(),)
+                .unwrap_err(),
+            ChartSceneModelError::ExpectedCandlestickSeries(volume_id)
+        );
+        assert_eq!(
+            ChartScene::from_model(
+                &model,
+                candle_id,
+                SeriesId::new(99),
+                ChartSceneConfig::default(),
+            )
+            .unwrap_err(),
+            ChartSceneModelError::UnknownHistogramSeries(SeriesId::new(99))
+        );
     }
 }

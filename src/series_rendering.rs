@@ -5,6 +5,33 @@ use crate::rendering::{CandleRender, RenderColor, VolumeBarRender};
 use crate::series::CandlestickPoint;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeriesRenderStyle {
+    pub bullish_color: RenderColor,
+    pub bearish_color: RenderColor,
+    pub bullish_volume_color: RenderColor,
+    pub bearish_volume_color: RenderColor,
+    pub candle_width_ratio: f64,
+    pub min_candle_width: f64,
+    pub max_candle_width: f64,
+    pub wick_width: f32,
+}
+
+impl Default for SeriesRenderStyle {
+    fn default() -> Self {
+        Self {
+            bullish_color: RenderColor::rgba(8, 153, 129, 255),
+            bearish_color: RenderColor::rgba(242, 54, 69, 255),
+            bullish_volume_color: RenderColor::rgba(8, 153, 129, 90),
+            bearish_volume_color: RenderColor::rgba(242, 54, 69, 90),
+            candle_width_ratio: 0.6,
+            min_candle_width: 4.0,
+            max_candle_width: 40.0,
+            wick_width: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SeriesRenderContext {
     pub visible_range: VisibleRange,
     pub first_center_x: f64,
@@ -21,6 +48,7 @@ pub struct SeriesRenderContext {
     pub percentage_base: Option<f64>,
     pub inverted: bool,
     pub max_volume: f64,
+    pub style: SeriesRenderStyle,
 }
 
 pub fn build_series_render_data(
@@ -53,7 +81,20 @@ pub fn build_series_render_data(
     let center_scale_value = context.center_scale_value;
     let price_pixels_per_unit = context.plot_height / context.price_range * context.zoom_y;
     let direction = if context.inverted { -1.0 } else { 1.0 };
-    let candle_width = (context.bar_spacing * 0.6).clamp(4.0, 40.0) as f32;
+    let style = context.style;
+    if !style.candle_width_ratio.is_finite()
+        || style.candle_width_ratio <= 0.0
+        || !style.min_candle_width.is_finite()
+        || !style.max_candle_width.is_finite()
+        || style.min_candle_width <= 0.0
+        || style.max_candle_width < style.min_candle_width
+        || !style.wick_width.is_finite()
+        || style.wick_width <= 0.0
+    {
+        return (Vec::new(), Vec::new());
+    }
+    let candle_width = (context.bar_spacing * style.candle_width_ratio)
+        .clamp(style.min_candle_width, style.max_candle_width) as f32;
     let first = context.visible_range.first;
     let last = context.visible_range.last.min(candlesticks.len() - 1);
     if first > last {
@@ -80,10 +121,16 @@ pub fn build_series_render_data(
             (context.plot_top + context.plot_height / 2.0
                 - relative_price * price_pixels_per_unit * direction) as f32
         };
-        let color = if point.close() >= point.open() {
-            RenderColor::GREEN
+        let bullish = point.close() >= point.open();
+        let color = if bullish {
+            style.bullish_color
         } else {
-            RenderColor::RED
+            style.bearish_color
+        };
+        let volume_color = if bullish {
+            style.bullish_volume_color
+        } else {
+            style.bearish_volume_color
         };
         let volume = volume_point.value();
         let volume_fraction = if context.max_volume.is_finite() && context.max_volume > 0.0 {
@@ -101,6 +148,7 @@ pub fn build_series_render_data(
             close_y: price_to_y(point.close()),
             center_x: center_x as f32,
             body_width: candle_width,
+            wick_width: style.wick_width,
             color,
             volume,
         });
@@ -109,7 +157,7 @@ pub fn build_series_render_data(
             center_x: center_x as f32,
             height: volume_height,
             base_y: context.volume_panel_bottom as f32,
-            color,
+            color: volume_color,
         });
     }
 
@@ -138,6 +186,7 @@ mod tests {
             percentage_base: None,
             inverted: false,
             max_volume: 1_000.0,
+            style: SeriesRenderStyle::default(),
         }
     }
 
@@ -167,8 +216,39 @@ mod tests {
         assert_eq!(renders[1].volume, 700.0);
         assert_eq!(renders[0].center_x, 100.0);
         assert_eq!(renders[1].center_x, 120.0);
-        assert_eq!(renders[0].color, RenderColor::GREEN);
-        assert_eq!(renders[1].color, RenderColor::RED);
+        assert_eq!(renders[0].color, SeriesRenderStyle::default().bullish_color);
+        assert_eq!(renders[1].color, SeriesRenderStyle::default().bearish_color);
+        assert_eq!(
+            bars[0].color,
+            SeriesRenderStyle::default().bullish_volume_color
+        );
+        assert_eq!(
+            bars[1].color,
+            SeriesRenderStyle::default().bearish_volume_color
+        );
+    }
+
+    #[test]
+    fn custom_series_style_controls_direction_colors_and_geometry_widths() {
+        let (candles, histograms) = points();
+        let mut render_context = context(VisibleRange::new(0, 1));
+        render_context.style = SeriesRenderStyle {
+            bullish_color: RenderColor::rgba(1, 2, 3, 255),
+            bearish_color: RenderColor::rgba(4, 5, 6, 255),
+            bullish_volume_color: RenderColor::rgba(7, 8, 9, 80),
+            bearish_volume_color: RenderColor::rgba(10, 11, 12, 80),
+            candle_width_ratio: 0.5,
+            min_candle_width: 2.0,
+            max_candle_width: 12.0,
+            wick_width: 2.5,
+        };
+        let (renders, bars) = build_series_render_data(&candles, &histograms, render_context);
+        assert_eq!(renders[0].color, RenderColor::rgba(1, 2, 3, 255));
+        assert_eq!(renders[1].color, RenderColor::rgba(4, 5, 6, 255));
+        assert_eq!(bars[0].color, RenderColor::rgba(7, 8, 9, 80));
+        assert_eq!(bars[1].color, RenderColor::rgba(10, 11, 12, 80));
+        assert_eq!(renders[0].body_width, 10.0);
+        assert_eq!(renders[0].wick_width, 2.5);
     }
 
     #[test]

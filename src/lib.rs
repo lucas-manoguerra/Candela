@@ -1,4 +1,6 @@
 pub mod autoscale;
+pub use chart_model::{ChartModel, ChartModelError};
+pub mod axes;
 pub mod chart_model;
 pub mod coordinates;
 pub mod histogram;
@@ -17,3 +19,9 @@ pub mod series_collection;
 pub mod series_rendering;
 pub mod time_point;
 pub mod time_scale;
+pub mod vertical_viewport;
+
+pub use scene::{
+    ChartScene, ChartSceneConfig, ChartSceneModelError, ChartViewportSnapshot, RenderLayer,
+};
+pub use series_rendering::SeriesRenderStyle;

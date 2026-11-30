@@ -30,6 +30,7 @@ pub struct CandleRender {
     pub close_y: f32,
     pub center_x: f32,
     pub body_width: f32,
+    pub wick_width: f32,
     pub color: RenderColor,
     pub volume: f64,
 }
@@ -106,9 +107,9 @@ fn push_rectangle(
 fn push_wick(vertices: &mut Vec<RenderVertex>, candle: &CandleRender) {
     push_rectangle(
         vertices,
-        candle.center_x - 0.5,
+        candle.center_x - candle.wick_width.abs().max(0.5) * 0.5,
         candle.high_y,
-        candle.center_x + 0.5,
+        candle.center_x + candle.wick_width.abs().max(0.5) * 0.5,
         candle.low_y,
         candle.color,
     );
@@ -189,6 +190,7 @@ mod tests {
             close_y: 40.0,
             center_x: 20.0,
             body_width: 8.0,
+            wick_width: 1.0,
             color: RenderColor::GREEN,
             volume: 500.0,
         }]

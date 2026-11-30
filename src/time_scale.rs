@@ -1,3 +1,4 @@
+use crate::series::CandlestickPoint;
 use crate::time_point::TimePoint;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -267,6 +268,40 @@ impl TimeScale {
 
     pub fn format_time_point(time_point: TimePoint) -> String {
         Self::format_time_label(time_point.open_time_ms())
+    }
+
+    pub fn format_logical_time_label(points: &[CandlestickPoint], logical_index: f64) -> String {
+        if points.is_empty() || !logical_index.is_finite() {
+            return String::new();
+        }
+
+        let bounded = logical_index.clamp(0.0, (points.len() - 1) as f64);
+        let left_index = bounded.floor() as usize;
+        let right_index = bounded.ceil() as usize;
+        let Some(left) = points.get(left_index) else {
+            return String::new();
+        };
+
+        if left_index == right_index {
+            return Self::format_time_point(left.time())
+                .trim_end_matches(" UTC")
+                .to_owned();
+        }
+
+        let Some(right) = points.get(right_index) else {
+            return String::new();
+        };
+        let fraction = bounded - left_index as f64;
+        let start = left.time().open_time_ms() as i128;
+        let end = right.time().open_time_ms() as i128;
+        let timestamp = (start as f64 + (end - start) as f64 * fraction).round();
+        if !timestamp.is_finite() || timestamp < i64::MIN as f64 || timestamp > i64::MAX as f64 {
+            return String::new();
+        }
+
+        Self::format_time_label(timestamp as i64)
+            .trim_end_matches(" UTC")
+            .to_owned()
     }
 }
 
