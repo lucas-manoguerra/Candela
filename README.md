@@ -6,6 +6,15 @@ autoscaling, scene composition, and renderer-neutral geometry. The host
 application owns market-data providers and adapts native scene output to a UI or
 graphics backend.
 
+The complete v5.3.0 feature inventory, ownership boundaries, and verified parity
+status are tracked in docs/architecture/lightweight-charts-parity.md. The
+current work adds native ICU4X-backed time localization, runtime formatter
+callbacks, per-series price formatting, independent default left/right and
+overlay viewports, and left-axis rendering. Simultaneous composition of multiple
+overlay price axes and the remaining upstream feature surface are still pending.
+Do not begin benchmark measurement or performance optimization until the parity
+gates in that document are complete.
+
 The data_layer module is the first native implementation slice for normalized series rows, whitespace, shared time indexing, and update responses. It is not yet the ChartModel data owner and does not yet cover complete v5.3 time-scale behavior or custom horizontal-scale plugins. Those remain explicit parity work.
 
 The 	ime module introduces UtcTimestamp in the upstream public seconds unit, validated Gregorian BusinessDay values, ChartTime, and the HorizontalScaleBehavior strategy contract. Its default implementation normalizes built-in time values to UTC milliseconds for the current internal index. This contract is not wired into DataLayer yet; that integration is a separate migration step. The same module now includes the v5.3.0 tick-mark weight values, UTC calendar/intraday boundary classification, first-point spacing estimate, and suffix recalculation semantics; `TimeScale` now stores one weight per sorted unique timestamp and keeps the weights aligned during full rebuilds and monotonic appends. The visual tick-mark selection, spacing/cache algorithm, and custom horizontal-scale behavior remain to be migrated.
