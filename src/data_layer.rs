@@ -134,8 +134,6 @@ impl SeriesState {
         self.rows.last().map(|r| r.timestamp_ms)
     }
 }
-
-/// Owns normalized rows and the shared horizontal time index. No renderer or app state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DataLayer {
     series: BTreeMap<SeriesId, SeriesState>,
@@ -175,7 +173,6 @@ impl DataLayer {
             .conflation_enabled = enabled;
         Ok(())
     }
-    /// Replaces data. Input must already be strictly ascending; it is never silently sorted.
     pub fn set_series_data(
         &mut self,
         id: SeriesId,
@@ -213,7 +210,6 @@ impl DataLayer {
             time_scale: self.time_changes(first),
         })
     }
-    /// Appends/replaces the latest row; historical updates must target an existing shared time point.
     pub fn update_series_data(
         &mut self,
         id: SeriesId,
