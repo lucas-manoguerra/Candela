@@ -1,3 +1,4 @@
+use crate::price_format::PriceFormat;
 use crate::time_point::TimePoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,6 +98,7 @@ pub enum SeriesError {
 pub struct CandlestickSeries {
     id: SeriesId,
     points: Vec<CandlestickPoint>,
+    price_format: PriceFormat,
 }
 
 impl CandlestickSeries {
@@ -104,7 +106,16 @@ impl CandlestickSeries {
         Self {
             id,
             points: Vec::new(),
+            price_format: PriceFormat::default(),
         }
+    }
+
+    pub const fn price_format(&self) -> PriceFormat {
+        self.price_format
+    }
+
+    pub fn set_price_format(&mut self, price_format: PriceFormat) {
+        self.price_format = price_format;
     }
 
     pub const fn id(&self) -> SeriesId {
@@ -184,6 +195,21 @@ mod tests {
     fn point(timestamp_ms: i64, close: f64) -> CandlestickPoint {
         let time = TimePoint::new(timestamp_ms, timestamp_ms + 60_000, 60_000).unwrap();
         CandlestickPoint::new(time, close - 1.0, close + 1.0, close - 2.0, close).unwrap()
+    }
+
+    #[test]
+    fn series_price_format_is_owned_and_mutable_per_series() {
+        let mut series = CandlestickSeries::new(SeriesId::new(1));
+        assert_eq!(series.price_format(), PriceFormat::default());
+        let format = PriceFormat::new(
+            crate::price_format::PriceFormatKind::Price,
+            Some(4),
+            0.0001,
+            None,
+        )
+        .unwrap();
+        series.set_price_format(format);
+        assert_eq!(series.price_format(), format);
     }
 
     #[test]

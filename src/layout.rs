@@ -53,6 +53,14 @@ pub struct ChartLayout {
 
 impl ChartLayout {
     pub fn compute(full_width: f64, full_height: f64) -> Self {
+        Self::compute_with_left_price_axis(full_width, full_height, false)
+    }
+
+    pub fn compute_with_left_price_axis(
+        full_width: f64,
+        full_height: f64,
+        show_left_price_axis: bool,
+    ) -> Self {
         if !full_width.is_finite()
             || !full_height.is_finite()
             || full_width <= 0.0
@@ -89,7 +97,12 @@ impl ChartLayout {
                 + (volume_panel_height - minimum_volume_panel_height) * factor;
         }
 
-        let plot_left = left_gutter;
+        let plot_left = left_gutter
+            + if show_left_price_axis {
+                price_axis_width
+            } else {
+                0.0
+            };
         let plot_right = full_width - price_axis_width;
         let plot_top = title_height;
         let plot_bottom = full_height - time_axis_height - volume_panel_height;
@@ -238,6 +251,19 @@ mod tests {
         assert!(!layout.is_valid());
         let layout = ChartLayout::compute(1920.0, f64::INFINITY);
         assert!(!layout.is_valid());
+    }
+
+    #[test]
+    fn optional_left_price_axis_reserves_independent_layout_space() {
+        let without_left = ChartLayout::compute(1200.0, 700.0);
+        let with_left = ChartLayout::compute_with_left_price_axis(1200.0, 700.0, true);
+
+        assert!(without_left.is_valid());
+        assert!(with_left.is_valid());
+        assert!(with_left.price_axis_left.width() >= 56.0);
+        assert!(with_left.plot.left > without_left.plot.left);
+        assert_eq!(with_left.price_axis_right, without_left.price_axis_right);
+        assert!(with_left.plot.width() < without_left.plot.width());
     }
 
     #[test]

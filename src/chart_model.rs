@@ -1,17 +1,20 @@
 use crate::autoscale::CandlestickAutoscaleMode;
 use crate::histogram::{HistogramPoint, HistogramSeries};
 use crate::horizontal_viewport::HorizontalViewport;
-use crate::price_scale::{PriceScale, PriceScaleId};
+use crate::price_format::PriceFormat;
+use crate::price_scale::{PriceScale, PriceScaleId, PriceScaleSide};
 use crate::price_scale_collection::{PriceScaleCollection, PriceScaleCollectionError};
 use crate::series::{CandlestickPoint, CandlestickSeries, SeriesId};
 use crate::series_collection::{ChartSeries, SeriesCollection, SeriesCollectionError};
 use crate::vertical_viewport::VerticalViewport;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartModelError {
     UnknownSeriesId(SeriesId),
     Series(SeriesCollectionError),
     PriceScale(PriceScaleCollectionError),
+    InvalidDefaultPriceScaleSide(PriceScaleSide),
 }
 
 impl From<SeriesCollectionError> for ChartModelError {
@@ -32,6 +35,9 @@ pub struct ChartModel {
     price_scales: PriceScaleCollection,
     horizontal_viewport: HorizontalViewport,
     vertical_viewport: VerticalViewport,
+    left_vertical_viewport: VerticalViewport,
+    overlay_vertical_viewports: HashMap<PriceScaleId, VerticalViewport>,
+    default_scale_assignments: Vec<(SeriesId, PriceScaleSide)>,
     candlestick_autoscale_mode: CandlestickAutoscaleMode,
     zoom_step: f64,
 }
@@ -49,6 +55,9 @@ impl Default for ChartModel {
             price_scales: PriceScaleCollection::default(),
             horizontal_viewport,
             vertical_viewport: VerticalViewport::default(),
+            left_vertical_viewport: VerticalViewport::default(),
+            overlay_vertical_viewports: HashMap::new(),
+            default_scale_assignments: Vec::new(),
             candlestick_autoscale_mode: CandlestickAutoscaleMode::default(),
             zoom_step: 0.08,
         }
@@ -130,11 +139,24 @@ impl ChartModel {
     pub fn remove_series(&mut self, id: SeriesId) -> Option<ChartSeries> {
         let removed = self.series.remove_series(id)?;
         self.price_scales.unassign_series(id);
+        self.default_scale_assignments
+            .retain(|(series_id, _)| *series_id != id);
         Some(removed)
     }
 
+    pub fn set_series_price_format(
+        &mut self,
+        series_id: SeriesId,
+        price_format: PriceFormat,
+    ) -> Result<(), ChartModelError> {
+        self.series.set_price_format(series_id, price_format)?;
+        Ok(())
+    }
     pub fn add_price_scale(&mut self, scale: PriceScale) -> Result<(), ChartModelError> {
+        let id = scale.id();
         self.price_scales.add_scale(scale)?;
+        self.overlay_vertical_viewports
+            .insert(id, VerticalViewport::default());
         Ok(())
     }
 
@@ -142,7 +164,11 @@ impl ChartModel {
         &mut self,
         id: PriceScaleId,
     ) -> Result<Option<PriceScale>, ChartModelError> {
-        Ok(self.price_scales.remove_scale(id)?)
+        let removed = self.price_scales.remove_scale(id)?;
+        if removed.is_some() {
+            self.overlay_vertical_viewports.remove(&id);
+        }
+        Ok(removed)
     }
 
     pub fn assign_series_to_scale(
@@ -153,13 +179,165 @@ impl ChartModel {
         if self.series.series(series_id).is_none() {
             return Err(ChartModelError::UnknownSeriesId(series_id));
         }
+        self.default_scale_assignments
+            .retain(|(id, _)| *id != series_id);
         Ok(self.price_scales.assign_series(series_id, scale_id)?)
+    }
+
+    pub fn assign_series_to_default_scale(
+        &mut self,
+        series_id: SeriesId,
+        side: PriceScaleSide,
+    ) -> Result<Option<PriceScaleSide>, ChartModelError> {
+        if self.series.series(series_id).is_none() {
+            return Err(ChartModelError::UnknownSeriesId(series_id));
+        }
+        if side == PriceScaleSide::Overlay {
+            return Err(ChartModelError::InvalidDefaultPriceScaleSide(side));
+        }
+        self.price_scales.unassign_series(series_id);
+        if let Some((_, current_side)) = self
+            .default_scale_assignments
+            .iter_mut()
+            .find(|(id, _)| *id == series_id)
+        {
+            let previous = *current_side;
+            *current_side = side;
+            return Ok(Some(previous));
+        }
+        self.default_scale_assignments.push((series_id, side));
+        Ok(None)
+    }
+
+    pub fn default_scale_side_for_series(&self, series_id: SeriesId) -> PriceScaleSide {
+        self.default_scale_assignments
+            .iter()
+            .find_map(|(id, side)| (*id == series_id).then_some(*side))
+            .unwrap_or(PriceScaleSide::Right)
+    }
+
+    pub fn vertical_viewport_for_series(&self, series_id: SeriesId) -> &VerticalViewport {
+        if let Some(scale_id) = self.price_scales.scale_for_series(series_id) {
+            return self
+                .overlay_vertical_viewports
+                .get(&scale_id)
+                .unwrap_or(&self.vertical_viewport);
+        }
+        match self.default_scale_side_for_series(series_id) {
+            PriceScaleSide::Left => &self.left_vertical_viewport,
+            PriceScaleSide::Right | PriceScaleSide::Overlay => &self.vertical_viewport,
+        }
+    }
+
+    pub fn vertical_viewport_for_series_mut(
+        &mut self,
+        series_id: SeriesId,
+    ) -> &mut VerticalViewport {
+        if let Some(scale_id) = self.price_scales.scale_for_series(series_id) {
+            return self.overlay_vertical_viewports.entry(scale_id).or_default();
+        }
+        match self.default_scale_side_for_series(series_id) {
+            PriceScaleSide::Left => &mut self.left_vertical_viewport,
+            PriceScaleSide::Right | PriceScaleSide::Overlay => &mut self.vertical_viewport,
+        }
+    }
+
+    pub fn overlay_vertical_viewport(&self, scale_id: PriceScaleId) -> Option<&VerticalViewport> {
+        self.overlay_vertical_viewports.get(&scale_id)
+    }
+
+    pub fn overlay_vertical_viewport_mut(
+        &mut self,
+        scale_id: PriceScaleId,
+    ) -> Option<&mut VerticalViewport> {
+        self.overlay_vertical_viewports.get_mut(&scale_id)
+    }
+
+    pub fn left_vertical_viewport(&self) -> &VerticalViewport {
+        &self.left_vertical_viewport
+    }
+
+    pub fn left_vertical_viewport_mut(&mut self) -> &mut VerticalViewport {
+        &mut self.left_vertical_viewport
+    }
+
+    pub fn right_vertical_viewport(&self) -> &VerticalViewport {
+        &self.vertical_viewport
+    }
+
+    pub fn right_vertical_viewport_mut(&mut self) -> &mut VerticalViewport {
+        &mut self.vertical_viewport
+    }
+
+    pub fn set_series_price_scale_auto(&mut self, series_id: SeriesId, enabled: bool) {
+        self.vertical_viewport_for_series_mut(series_id)
+            .set_auto_scale(enabled);
+    }
+
+    pub fn set_series_price_scale_locked(&mut self, series_id: SeriesId, locked: bool) {
+        self.vertical_viewport_for_series_mut(series_id)
+            .set_locked(locked);
+    }
+
+    pub fn set_series_price_scale_inverted(&mut self, series_id: SeriesId, inverted: bool) {
+        self.vertical_viewport_for_series_mut(series_id)
+            .set_inverted(inverted);
+    }
+
+    pub fn pan_series_price_scale(
+        &mut self,
+        series_id: SeriesId,
+        delta_y: f64,
+        screen_height: f64,
+    ) -> bool {
+        self.vertical_viewport_for_series_mut(series_id)
+            .pan_by_pixels(delta_y, screen_height)
+    }
+
+    pub fn zoom_series_price_scale_to_at(
+        &mut self,
+        series_id: SeriesId,
+        zoom: f64,
+        anchor: f64,
+    ) -> bool {
+        self.vertical_viewport_for_series_mut(series_id)
+            .zoom_to_at(zoom, anchor)
     }
 
     pub fn unassign_series_from_scale(&mut self, series_id: SeriesId) -> Option<PriceScaleId> {
         self.price_scales.unassign_series(series_id)
     }
 
+    pub fn set_series_z_order(&mut self, series_id: SeriesId, z_order: usize) -> bool {
+        self.series.set_series_order(series_id, z_order)
+    }
+
+    pub fn series_z_order(&self, series_id: SeriesId) -> Option<usize> {
+        self.series.series_order(series_id)
+    }
+
+    pub fn resolved_price_format_source(&self, series_id: SeriesId) -> Option<SeriesId> {
+        let selected_scale = self.price_scales.scale_for_series(series_id);
+        let selected_default_side = self.default_scale_side_for_series(series_id);
+        self.series
+            .iter()
+            .filter(|series| match selected_scale {
+                Some(scale_id) => self.price_scales.scale_for_series(series.id()) == Some(scale_id),
+                None => {
+                    self.price_scales.scale_for_series(series.id()).is_none()
+                        && self.default_scale_side_for_series(series.id()) == selected_default_side
+                }
+            })
+            .min_by_key(|series| self.series.series_order(series.id()).unwrap_or(usize::MAX))
+            .map(|series| series.id())
+    }
+
+    pub fn resolved_price_format(&self, series_id: SeriesId) -> Option<PriceFormat> {
+        let source_id = self.resolved_price_format_source(series_id)?;
+        self.series
+            .series(source_id)
+            .map(|series| series.price_format())
+    }
     pub fn series(&self) -> &SeriesCollection {
         &self.series
     }
@@ -374,6 +552,10 @@ impl ChartModel {
     pub fn reset_viewports(&mut self) {
         self.horizontal_viewport.reset();
         self.vertical_viewport.reset();
+        self.left_vertical_viewport.reset();
+        for viewport in self.overlay_vertical_viewports.values_mut() {
+            viewport.reset();
+        }
     }
 
     pub fn resize_horizontal(
@@ -393,6 +575,7 @@ impl ChartModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::price_format::PriceFormatKind;
     use crate::price_scale::PriceScale;
     use crate::series::CandlestickSeries;
 
@@ -472,6 +655,252 @@ mod tests {
                 .is_none()
         );
         assert!(model.series().is_empty());
+    }
+
+    #[test]
+    fn unassigned_series_share_the_default_scale_formatter_source() {
+        let first_id = SeriesId::new(1);
+        let second_id = SeriesId::new(2);
+        let mut first = CandlestickSeries::new(first_id);
+        first.set_price_format(
+            PriceFormat::new(
+                crate::price_format::PriceFormatKind::Price,
+                Some(3),
+                0.001,
+                None,
+            )
+            .unwrap(),
+        );
+        let mut second = CandlestickSeries::new(second_id);
+        second.set_price_format(
+            PriceFormat::new(
+                crate::price_format::PriceFormatKind::Price,
+                Some(5),
+                0.00001,
+                None,
+            )
+            .unwrap(),
+        );
+        let mut model = ChartModel::new();
+        model.add_series(first).unwrap();
+        model.add_series(second).unwrap();
+
+        assert_eq!(
+            model.resolved_price_format_source(second_id),
+            Some(first_id)
+        );
+        assert_eq!(
+            model
+                .resolved_price_format(second_id)
+                .unwrap()
+                .resolved_precision(),
+            3
+        );
+    }
+
+    #[test]
+    fn histogram_series_participates_in_default_scale_formatter_selection() {
+        let histogram_id = SeriesId::new(1);
+        let candle_id = SeriesId::new(2);
+        let mut histogram = HistogramSeries::new(histogram_id);
+        histogram.set_price_format(
+            PriceFormat::new(
+                crate::price_format::PriceFormatKind::Volume,
+                Some(0),
+                1.0,
+                None,
+            )
+            .unwrap(),
+        );
+        let mut candle = CandlestickSeries::new(candle_id);
+        candle.set_price_format(
+            PriceFormat::new(
+                crate::price_format::PriceFormatKind::Price,
+                Some(5),
+                0.00001,
+                None,
+            )
+            .unwrap(),
+        );
+        let mut model = ChartModel::new();
+        model.add_histogram_series(histogram).unwrap();
+        model.add_series(candle).unwrap();
+
+        assert_eq!(
+            model.resolved_price_format_source(candle_id),
+            Some(histogram_id)
+        );
+        assert_eq!(
+            model.resolved_price_format(candle_id).unwrap().kind(),
+            crate::price_format::PriceFormatKind::Volume
+        );
+    }
+
+    #[test]
+    fn overlay_scales_resolve_formatters_independently() {
+        let first_overlay = PriceScaleId::new(10);
+        let second_overlay = PriceScaleId::new(20);
+        let first_source = SeriesId::new(1);
+        let first_companion = SeriesId::new(2);
+        let second_source = SeriesId::new(3);
+        let second_companion = SeriesId::new(4);
+        let mut first_scale = PriceScale::new(first_overlay);
+        first_scale.set_side(crate::price_scale::PriceScaleSide::Overlay);
+        let mut second_scale = PriceScale::new(second_overlay);
+        second_scale.set_side(crate::price_scale::PriceScaleSide::Overlay);
+        let mut model = ChartModel::new();
+        for id in [
+            first_source,
+            first_companion,
+            second_source,
+            second_companion,
+        ] {
+            model.add_series(CandlestickSeries::new(id)).unwrap();
+        }
+        model.add_price_scale(first_scale).unwrap();
+        model.add_price_scale(second_scale).unwrap();
+        model
+            .assign_series_to_scale(first_source, first_overlay)
+            .unwrap();
+        model
+            .assign_series_to_scale(first_companion, first_overlay)
+            .unwrap();
+        model
+            .assign_series_to_scale(second_source, second_overlay)
+            .unwrap();
+        model
+            .assign_series_to_scale(second_companion, second_overlay)
+            .unwrap();
+
+        assert_eq!(
+            model.resolved_price_format_source(first_companion),
+            Some(first_source)
+        );
+        assert_eq!(
+            model.resolved_price_format_source(second_companion),
+            Some(second_source)
+        );
+        assert_eq!(
+            model.resolved_price_format_source(first_source),
+            Some(first_source)
+        );
+    }
+
+    #[test]
+    fn moving_series_between_scales_recomputes_each_scale_formatter_source() {
+        let first_id = SeriesId::new(1);
+        let second_id = SeriesId::new(2);
+        let first_scale = PriceScaleId::new(10);
+        let second_scale = PriceScaleId::new(20);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(first_id)).unwrap();
+        model.add_series(CandlestickSeries::new(second_id)).unwrap();
+        model.add_price_scale(PriceScale::new(first_scale)).unwrap();
+        model
+            .add_price_scale(PriceScale::new(second_scale))
+            .unwrap();
+        model.assign_series_to_scale(first_id, first_scale).unwrap();
+        model
+            .assign_series_to_scale(second_id, second_scale)
+            .unwrap();
+
+        model
+            .assign_series_to_scale(second_id, first_scale)
+            .unwrap();
+        assert_eq!(
+            model.resolved_price_format_source(second_id),
+            Some(first_id)
+        );
+        model
+            .assign_series_to_scale(first_id, second_scale)
+            .unwrap();
+        assert_eq!(
+            model.resolved_price_format_source(second_id),
+            Some(second_id)
+        );
+        assert_eq!(model.resolved_price_format_source(first_id), Some(first_id));
+    }
+
+    #[test]
+    fn changing_source_price_format_is_visible_without_rebuilding_the_model() {
+        let source_id = SeriesId::new(1);
+        let companion_id = SeriesId::new(2);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(source_id)).unwrap();
+        model
+            .add_series(CandlestickSeries::new(companion_id))
+            .unwrap();
+
+        model
+            .set_series_price_format(
+                source_id,
+                PriceFormat::new(
+                    crate::price_format::PriceFormatKind::Price,
+                    Some(6),
+                    0.000001,
+                    Some(1_000_000.0),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        let format = model.resolved_price_format(companion_id).unwrap();
+        assert_eq!(format.resolved_precision(), 6);
+        assert_eq!(format.resolved_base(), 1_000_000.0);
+        assert_eq!(format.resolved_min_move(), 0.000001);
+    }
+
+    #[test]
+    fn formatter_source_uses_lowest_z_order_instead_of_insertion_identity() {
+        let first_id = SeriesId::new(1);
+        let second_id = SeriesId::new(2);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(first_id)).unwrap();
+        model.add_series(CandlestickSeries::new(second_id)).unwrap();
+
+        assert_eq!(
+            model.resolved_price_format_source(second_id),
+            Some(first_id)
+        );
+        assert!(model.set_series_z_order(second_id, 0));
+        assert_eq!(model.series_z_order(second_id), Some(0));
+        assert_eq!(model.series_z_order(first_id), Some(1));
+        assert_eq!(
+            model.resolved_price_format_source(first_id),
+            Some(second_id)
+        );
+    }
+
+    #[test]
+    fn formatter_source_order_is_recomputed_after_series_removal_and_reordering() {
+        let first_id = SeriesId::new(1);
+        let second_id = SeriesId::new(2);
+        let third_id = SeriesId::new(3);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(first_id)).unwrap();
+        model.add_series(CandlestickSeries::new(second_id)).unwrap();
+        model.add_series(CandlestickSeries::new(third_id)).unwrap();
+
+        assert!(model.set_series_z_order(third_id, 1));
+        assert_eq!(
+            model.resolved_price_format_source(second_id),
+            Some(first_id)
+        );
+        assert!(model.set_series_z_order(second_id, 0));
+        assert_eq!(
+            model.resolved_price_format_source(third_id),
+            Some(second_id)
+        );
+        assert!(model.remove_series(second_id).is_some());
+        assert_eq!(model.resolved_price_format_source(third_id), Some(first_id));
+        assert_eq!(model.series_z_order(third_id), Some(1));
+    }
+
+    #[test]
+    fn setting_unknown_series_z_order_is_a_noop() {
+        let mut model = ChartModel::new();
+        assert!(!model.set_series_z_order(SeriesId::new(99), 0));
+        assert_eq!(model.series_z_order(SeriesId::new(99)), None);
     }
 
     #[test]
@@ -612,5 +1041,179 @@ mod tests {
         model.reset_viewports();
         assert_eq!(model.horizontal_viewport().bar_spacing(), 20.0);
         assert!(model.vertical_viewport().is_auto_scaled());
+    }
+
+    #[test]
+    fn default_left_and_right_scales_have_independent_viewports_and_formatter_sources() {
+        let mut model = ChartModel::new();
+        let mut left = CandlestickSeries::new(SeriesId::new(301));
+        left.set_price_format(
+            PriceFormat::new(PriceFormatKind::Volume, Some(0), 1.0, None).unwrap(),
+        );
+        let right = CandlestickSeries::new(SeriesId::new(302));
+        let left_later = CandlestickSeries::new(SeriesId::new(303));
+        model.add_series(left).unwrap();
+        model.add_series(right).unwrap();
+        model.add_series(left_later).unwrap();
+        model
+            .assign_series_to_default_scale(SeriesId::new(301), PriceScaleSide::Left)
+            .unwrap();
+        model
+            .assign_series_to_default_scale(SeriesId::new(303), PriceScaleSide::Left)
+            .unwrap();
+
+        assert_eq!(
+            model.default_scale_side_for_series(SeriesId::new(302)),
+            PriceScaleSide::Right
+        );
+        assert_eq!(
+            model.resolved_price_format_source(SeriesId::new(303)),
+            Some(SeriesId::new(301))
+        );
+        assert_eq!(
+            model.resolved_price_format_source(SeriesId::new(302)),
+            Some(SeriesId::new(302))
+        );
+        assert!(model.left_vertical_viewport_mut().set_reference(20.0, 10.0));
+        assert!(model.vertical_viewport_mut().set_reference(200.0, 100.0));
+        assert_eq!(
+            model
+                .vertical_viewport_for_series(SeriesId::new(301))
+                .reference(),
+            (20.0, 10.0)
+        );
+        assert_eq!(
+            model
+                .vertical_viewport_for_series(SeriesId::new(302))
+                .reference(),
+            (200.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn price_scale_navigation_targets_only_the_selected_series_scale() {
+        let mut model = ChartModel::new();
+        let left_id = SeriesId::new(601);
+        let right_id = SeriesId::new(602);
+        let overlay_id = SeriesId::new(603);
+        let overlay_scale = PriceScaleId::new(9603);
+        for id in [left_id, right_id, overlay_id] {
+            model.add_series(CandlestickSeries::new(id)).unwrap();
+        }
+        model
+            .assign_series_to_default_scale(left_id, PriceScaleSide::Left)
+            .unwrap();
+        model
+            .add_price_scale(PriceScale::new(overlay_scale))
+            .unwrap();
+        model
+            .assign_series_to_scale(overlay_id, overlay_scale)
+            .unwrap();
+
+        let right_before = *model.right_vertical_viewport();
+        let overlay_before = *model.overlay_vertical_viewport(overlay_scale).unwrap();
+        assert!(model.zoom_series_price_scale_to_at(left_id, 2.0, 0.5));
+        assert_ne!(
+            model.left_vertical_viewport().zoom(),
+            VerticalViewport::default().zoom()
+        );
+        assert_eq!(model.right_vertical_viewport(), &right_before);
+        assert_eq!(
+            model.overlay_vertical_viewport(overlay_scale).unwrap(),
+            &overlay_before
+        );
+
+        assert!(model.pan_series_price_scale(overlay_id, 12.0, 400.0));
+        assert_eq!(model.right_vertical_viewport(), &right_before);
+        assert_ne!(
+            model.overlay_vertical_viewport(overlay_scale).unwrap(),
+            &overlay_before
+        );
+    }
+
+    #[test]
+    fn overlay_scales_own_independent_vertical_viewports_and_lifecycle() {
+        let mut model = ChartModel::new();
+        let first_series = SeriesId::new(501);
+        let second_series = SeriesId::new(502);
+        let first_scale = PriceScaleId::new(9501);
+        let second_scale = PriceScaleId::new(9502);
+        model
+            .add_series(CandlestickSeries::new(first_series))
+            .unwrap();
+        model
+            .add_series(CandlestickSeries::new(second_series))
+            .unwrap();
+        model.add_price_scale(PriceScale::new(first_scale)).unwrap();
+        model
+            .add_price_scale(PriceScale::new(second_scale))
+            .unwrap();
+        model
+            .assign_series_to_scale(first_series, first_scale)
+            .unwrap();
+        model
+            .assign_series_to_scale(second_series, second_scale)
+            .unwrap();
+
+        assert!(
+            model
+                .overlay_vertical_viewport_mut(first_scale)
+                .unwrap()
+                .set_reference(20.0, 10.0)
+        );
+        assert!(
+            model
+                .overlay_vertical_viewport_mut(second_scale)
+                .unwrap()
+                .set_reference(200.0, 100.0)
+        );
+        assert_eq!(
+            model.vertical_viewport_for_series(first_series).reference(),
+            (20.0, 10.0)
+        );
+        assert_eq!(
+            model
+                .vertical_viewport_for_series(second_series)
+                .reference(),
+            (200.0, 100.0)
+        );
+
+        assert!(model.remove_series(first_series).is_some());
+        assert!(model.remove_price_scale(first_scale).unwrap().is_some());
+        assert_eq!(model.overlay_vertical_viewport(first_scale), None);
+        assert_eq!(
+            model
+                .overlay_vertical_viewport(second_scale)
+                .unwrap()
+                .reference(),
+            (200.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn assigning_overlay_scale_clears_default_side_and_overlay_cannot_be_default() {
+        let mut model = ChartModel::new();
+        let series_id = SeriesId::new(401);
+        model.add_series(CandlestickSeries::new(series_id)).unwrap();
+        model
+            .assign_series_to_default_scale(series_id, PriceScaleSide::Left)
+            .unwrap();
+        assert_eq!(
+            model.assign_series_to_default_scale(series_id, PriceScaleSide::Overlay),
+            Err(ChartModelError::InvalidDefaultPriceScaleSide(
+                PriceScaleSide::Overlay
+            ))
+        );
+        let scale_id = PriceScaleId::new(9001);
+        model.add_price_scale(PriceScale::new(scale_id)).unwrap();
+        model.assign_series_to_scale(series_id, scale_id).unwrap();
+        assert_eq!(
+            model.default_scale_side_for_series(series_id),
+            PriceScaleSide::Right
+        );
+        assert_eq!(
+            model.price_scales().scale_for_series(series_id),
+            Some(scale_id)
+        );
     }
 }

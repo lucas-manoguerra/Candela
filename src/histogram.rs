@@ -1,3 +1,4 @@
+﻿use crate::price_format::PriceFormat;
 use crate::series::{SeriesError, SeriesId};
 use crate::time_point::TimePoint;
 
@@ -37,6 +38,7 @@ impl HistogramPoint {
 pub struct HistogramSeries {
     id: SeriesId,
     points: Vec<HistogramPoint>,
+    price_format: PriceFormat,
 }
 
 impl HistogramSeries {
@@ -44,7 +46,16 @@ impl HistogramSeries {
         Self {
             id,
             points: Vec::new(),
+            price_format: PriceFormat::default(),
         }
+    }
+
+    pub const fn price_format(&self) -> PriceFormat {
+        self.price_format
+    }
+
+    pub fn set_price_format(&mut self, price_format: PriceFormat) {
+        self.price_format = price_format;
     }
 
     pub const fn id(&self) -> SeriesId {
@@ -124,6 +135,20 @@ mod tests {
     fn point(timestamp_ms: i64, value: f64) -> HistogramPoint {
         let time = TimePoint::new(timestamp_ms, timestamp_ms + 60_000, 60_000).unwrap();
         HistogramPoint::new(time, value).unwrap()
+    }
+
+    #[test]
+    fn histogram_series_owns_an_independent_price_format() {
+        let mut series = HistogramSeries::new(SeriesId::new(7));
+        let format = PriceFormat::new(
+            crate::price_format::PriceFormatKind::Volume,
+            Some(1),
+            1.0,
+            None,
+        )
+        .unwrap();
+        series.set_price_format(format);
+        assert_eq!(series.price_format(), format);
     }
 
     #[test]

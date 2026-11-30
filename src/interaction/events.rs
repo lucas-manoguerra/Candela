@@ -1,3 +1,5 @@
+use crate::series::SeriesId;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerButton {
     Primary,
@@ -10,6 +12,20 @@ pub enum PointerButton {
 pub enum ScaleAxis {
     Time,
     Price,
+    PriceForSeries(SeriesId),
+}
+
+impl ScaleAxis {
+    pub const fn is_price(self) -> bool {
+        matches!(self, Self::Price | Self::PriceForSeries(_))
+    }
+
+    pub const fn target_series(self) -> Option<SeriesId> {
+        match self {
+            Self::PriceForSeries(series_id) => Some(series_id),
+            Self::Time | Self::Price => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

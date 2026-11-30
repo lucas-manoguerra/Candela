@@ -16,10 +16,12 @@ pub mod localization_runtime;
 pub use localization::{ChartLocalization, LocalizationOptions};
 pub use localization_runtime::{
     ChartFormatters, ChartLocalizationRuntime, PercentageFormatterCallback, PriceFormatterCallback,
-    TickMarkFormatterCallback, TickmarksPercentageFormatterCallback,
+    SeriesPriceFormatters, TickMarkFormatterCallback, TickmarksPercentageFormatterCallback,
     TickmarksPriceFormatterCallback, TimeFormatterCallback,
 };
 pub mod logical_range;
+pub mod price_format;
+pub use price_format::{PriceFormat, PriceFormatError, PriceFormatKind, precision_by_min_move};
 pub mod price_scale;
 pub mod price_scale_collection;
 pub mod rendering;

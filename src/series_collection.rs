@@ -1,4 +1,5 @@
 use crate::histogram::HistogramSeries;
+use crate::price_format::PriceFormat;
 use crate::series::{CandlestickPoint, CandlestickSeries, SeriesError, SeriesId};
 use crate::time_scale::TimeScale;
 
@@ -68,6 +69,13 @@ pub enum ChartSeriesRef<'a> {
 }
 
 impl ChartSeriesRef<'_> {
+    pub const fn price_format(self) -> PriceFormat {
+        match self {
+            Self::Candlestick(series) => series.price_format(),
+            Self::Histogram(series) => series.price_format(),
+        }
+    }
+
     pub const fn id(self) -> SeriesId {
         match self {
             Self::Candlestick(series) => series.id(),
@@ -116,6 +124,37 @@ impl SeriesCollection {
         Some(removed)
     }
 
+    pub fn set_series_order(&mut self, id: SeriesId, order: usize) -> bool {
+        let Some(current_index) = self.series.iter().position(|series| series.id() == id) else {
+            return false;
+        };
+        let series = self.series.remove(current_index);
+        let target_index = order.min(self.series.len());
+        self.series.insert(target_index, series);
+        self.rebuild_time_scale();
+        true
+    }
+
+    pub fn series_order(&self, id: SeriesId) -> Option<usize> {
+        self.series.iter().position(|series| series.id() == id)
+    }
+
+    pub fn set_price_format(
+        &mut self,
+        id: SeriesId,
+        price_format: PriceFormat,
+    ) -> Result<(), SeriesCollectionError> {
+        let series = self
+            .series
+            .iter_mut()
+            .find(|series| series.id() == id)
+            .ok_or(SeriesCollectionError::UnknownSeriesId(id))?;
+        match series {
+            ChartSeries::Candlestick(series) => series.set_price_format(price_format),
+            ChartSeries::Histogram(series) => series.set_price_format(price_format),
+        }
+        Ok(())
+    }
     pub fn series(&self, id: SeriesId) -> Option<ChartSeriesRef<'_>> {
         self.series
             .iter()

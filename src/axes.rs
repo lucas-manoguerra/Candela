@@ -124,9 +124,19 @@ pub fn price_axis_ticks(config: PriceAxisConfig) -> Vec<PriceAxisTick> {
     match config.scale_type {
         PriceScaleType::Linear | PriceScaleType::Percentage => {
             let step = if config.scale_type == PriceScaleType::Linear {
-                aligned_tick_step(max_visible - min_visible, target_ticks, config.minimum_tick)
+                price_tick_span(
+                    max_visible,
+                    min_visible,
+                    (max_visible - min_visible) * 22.0 / height,
+                    price_base_from_minimum_tick(config.minimum_tick),
+                )
             } else {
-                nice_tick_step(max_visible - min_visible, target_ticks)
+                price_tick_span(
+                    max_visible,
+                    min_visible,
+                    (max_visible - min_visible) * 22.0 / height,
+                    100.0,
+                )
             };
             if !step.is_finite() || step <= 0.0 {
                 return Vec::new();
@@ -314,22 +324,96 @@ pub fn nice_tick_step(range: f64, target: usize) -> f64 {
     }
 }
 
-fn aligned_tick_step(range: f64, target: usize, minimum_tick: f64) -> f64 {
-    let minimum = if minimum_tick.is_finite() && minimum_tick > 0.0 {
-        minimum_tick
+fn price_base_from_minimum_tick(minimum_tick: f64) -> f64 {
+    if minimum_tick.is_finite() && minimum_tick > 0.0 {
+        (1.0 / minimum_tick).round().max(1.0)
     } else {
-        0.01
+        100.0
+    }
+}
+
+fn price_fractional_dividers(base: f64) -> Vec<f64> {
+    if base > 1e18 || (base.log10() - base.log10().round()).abs() < 1e-14 {
+        return vec![2.0, 2.5, 2.0];
+    }
+
+    let mut remainder = base.round();
+    let mut dividers = Vec::new();
+    while remainder > 1.0 {
+        if (remainder % 2.0).abs() < f64::EPSILON {
+            dividers.push(2.0);
+            remainder /= 2.0;
+        } else if (remainder % 5.0).abs() < f64::EPSILON {
+            dividers.extend([2.0, 2.5]);
+            remainder /= 5.0;
+        } else {
+            return Vec::new();
+        }
+        if dividers.len() > 100 {
+            return Vec::new();
+        }
+    }
+    dividers
+}
+
+fn price_tick_span(high: f64, low: f64, max_tick_span: f64, base: f64) -> f64 {
+    const EPSILON: f64 = 1e-14;
+    if !high.is_finite() || !low.is_finite() || high <= low {
+        return 1.0;
+    }
+
+    let base = if base.is_finite() && base > 0.0 {
+        base.round().max(1.0)
+    } else {
+        100.0
     };
-    let nice = nice_tick_step(range, target);
-    if !nice.is_finite() || nice <= 0.0 {
-        return minimum;
+    let min_movement = 1.0 / base;
+    let result = 10.0_f64.powf((high - low).log10().ceil().max(0.0));
+    if !result.is_finite() || result <= 0.0 {
+        return min_movement.max(1.0);
     }
-    let aligned = (nice / minimum).ceil().max(1.0) * minimum;
-    if aligned.is_finite() && aligned > 0.0 {
-        aligned
-    } else {
-        nice
+
+    let divider_sequences = [[2.0, 2.5, 2.0], [2.0, 2.0, 2.5], [2.5, 2.0, 2.0]];
+    let mut candidates = Vec::with_capacity(divider_sequences.len());
+    for dividers in divider_sequences {
+        let mut span = result;
+        let mut index = 0;
+        let mut divider = dividers[0];
+        loop {
+            let above_minimum = span >= min_movement - EPSILON && span > min_movement + EPSILON;
+            let above_density = span >= max_tick_span * divider - EPSILON;
+            let above_one = span >= 1.0 - EPSILON;
+            if !(above_minimum && above_density && above_one) {
+                break;
+            }
+            span /= divider;
+            index += 1;
+            divider = dividers[index % dividers.len()];
+        }
+        if span <= min_movement + EPSILON {
+            span = min_movement;
+        }
+        span = span.max(1.0);
+
+        if (span - 1.0).abs() < EPSILON {
+            let fractional_dividers = price_fractional_dividers(base);
+            if !fractional_dividers.is_empty() {
+                let mut fractional_index = 0;
+                let mut fractional_divider = fractional_dividers[0];
+                while span >= max_tick_span * fractional_divider - EPSILON
+                    && span > min_movement + EPSILON
+                {
+                    span /= fractional_divider;
+                    fractional_index += 1;
+                    fractional_divider =
+                        fractional_dividers[fractional_index % fractional_dividers.len()];
+                }
+            }
+        }
+        candidates.push(span);
     }
+
+    candidates.into_iter().fold(f64::INFINITY, f64::min)
 }
 
 fn decimal_places(increment: f64) -> usize {
@@ -373,6 +457,22 @@ mod tests {
                 .iter()
                 .all(|tick| ((tick.value / 0.25).round() - tick.value / 0.25).abs() < 1e-8)
         );
+    }
+
+    #[test]
+    fn price_tick_span_respects_base_minimum_movement() {
+        let decimal_base = price_tick_span(1.0, 0.0, 0.0001, 100.0);
+        let finer_base = price_tick_span(1.0, 0.0, 0.0001, 1_000.0);
+        assert!(decimal_base >= 0.01 - 1e-12);
+        assert!(finer_base >= 0.001 - 1e-12);
+        assert!(finer_base <= decimal_base);
+    }
+
+    #[test]
+    fn price_tick_span_uses_base_compatible_fractional_steps() {
+        let span = price_tick_span(1.0, 0.0, 0.03, 20.0);
+        assert!(span.is_finite() && span > 0.0);
+        assert!((span / 0.05 - (span / 0.05).round()).abs() < 1e-8);
     }
 
     #[test]

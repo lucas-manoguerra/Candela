@@ -68,9 +68,13 @@ A complete compiling version of this flow lives in
 
 ## Ownership and core modules
 
-- `ChartModel`: authoritative owner of typed series, price scales, and both
-  viewports. Use `horizontal_viewport_mut()` and `vertical_viewport_mut()` for
-  direct scale configuration, or the model's interaction-facing operations.
+- ChartModel: authoritative owner of typed series, price scales, and
+  independent vertical viewports for the default left/right scales and every
+  explicit overlay scale. Use left_vertical_viewport_mut(),
+  right_vertical_viewport_mut(), or overlay_vertical_viewport_mut(id) for
+  direct configuration. Series-targeted navigation methods route mutations to
+  the assigned scale; legacy vertical_viewport_mut() continues to address the
+  default right scale.
 - `series`, `histogram`, `time_point`, `time_scale`: typed market observations
   and shared logical time coordinates. Values entering the core are `f64`;
   applications should validate/convert their own decimal or provider types at
@@ -145,3 +149,28 @@ rendering parity remain separate work.
 `ChartFormatters` keeps host callbacks separate from hashable `LocalizationOptions`. Its tick callback follows the v5.3 `tickMarkFormatter(time, tickMarkType, locale)` contract: timestamps are UTC milliseconds at this native boundary, `TickMarkType` preserves the upstream category, locale is passed as BCP 47, and `None` selects the ICU4X fallback. Its time callback follows `timeFormatter(time)` for crosshair labels; when absent, the configured ICU4X date/time output is used. Supply a new explicit callback revision whenever callback behavior or captured state changes; the revision participates in `ChartLocalizationRuntime::revision()` and therefore can be used as the formatter revision in `TickMarkLabelCache`. `ChartScene::build_overlay_layer_with_runtime` applies both callbacks without coupling the core to a host UI or renderer. The simpler `ChartSceneConfig` and `build_configured_overlay_layer` APIs remain available unchanged.
 
 The runtime formatter set also mirrors the upstream price localization hooks: priceFormatter, 	ickmarksPriceFormatter, percentageFormatter, and 	ickmarksPercentageFormatter. Batch tickmark callbacks receive the complete visible value slice and must return the same number of labels; an invalid-length batch result falls back to the corresponding single-value callback, then to the native labels. Price and percentage callbacks are independent. Callback revisions are explicit and replace the prior formatter revision when callbacks are updated.
+
+### Series price formats
+
+PriceFormat is a renderer-neutral per-series contract for the upstream built-in price, olume, and percent formats, plus the custom extension point. It preserves optional explicit precision, min_move, and an optional base override; precision is inferred from min_move when omitted. The native formatter rounds prices to the configured movement step, retains explicit trailing zeroes, formats compact volume suffixes, and keeps percentage formatting distinct. CandlestickSeries and HistogramSeries own independent format settings. Custom formatting remains a runtime callback concern and is not stored in the equality-comparable series options.
+
+
+### Price-scale formatter source resolution
+
+ChartModel::resolved_price_format_source selects the source with the lowest
+pane-wide series order among the series attached to the same scale. The order is stable on insertion, is renumbered
+when a series is removed, and can be changed with set_series_z_order; formatter resolution is derived from the
+current model state, so scale reassignment and format changes are reflected immediately. Candlestick and histogram
+series both participate as price-data sources. Unassigned series use the default right scale unless explicitly assigned
+to the default left scale. Every explicit overlay PriceScaleId owns an independent vertical viewport and autoscale
+domain; overlays never borrow a formatter or viewport from another scale. vertical_viewport_for_series and its
+mutable counterpart resolve the active viewport from the series assignment. Series-targeted pan/zoom and price-scale
+mode setters mutate only that assigned viewport. Pane ownership, multiple panes, per-scale axis layout, and routing
+pointer gestures from each rendered axis into its matching scale remain parity work; the current ChartScene still
+composes one primary price viewport for its candlestick series. Interaction adapters can identify an individual
+price axis with ScaleAxis::PriceForSeries(series_id); axis drag, wheel zoom, and double-click autoscale then mutate
+only the viewport assigned to that series, while the legacy Price axis remains mapped to the default right scale.
+The application input adapter now reserves a left price-axis gutter when the primary candlestick series is assigned
+to the default left scale and routes gestures in that gutter to that series. The core scene and egui painter render
+left-side price labels, right-aligned text, inward tick marks, axis background/divider, and the current-price marker
+on that side. Simultaneous axes for multiple overlay scales remain outstanding.

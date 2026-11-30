@@ -167,8 +167,12 @@ impl InteractionController {
 
         let enabled = match ev.axis {
             ScaleAxis::Time => self.options.scale.axis_pressed_mouse_move.time,
-            ScaleAxis::Price => {
-                self.options.scale.axis_pressed_mouse_move.price && !viewport.price_scale_locked()
+            ScaleAxis::Price | ScaleAxis::PriceForSeries(_) => {
+                let locked = ev.axis.target_series().map_or_else(
+                    || viewport.price_scale_locked(),
+                    |series_id| viewport.vertical_viewport_for_series(series_id).is_locked(),
+                );
+                self.options.scale.axis_pressed_mouse_move.price && !locked
             }
         };
         if !enabled {
@@ -196,12 +200,18 @@ impl InteractionController {
     ) -> InteractionResult {
         let enabled = match ev.axis {
             ScaleAxis::Time => self.options.scale.axis_double_click_reset.time,
-            ScaleAxis::Price => self.options.scale.axis_double_click_reset.price,
+            ScaleAxis::Price | ScaleAxis::PriceForSeries(_) => {
+                self.options.scale.axis_double_click_reset.price
+            }
         };
         if !enabled
             || self.screen_width <= 0.0
             || self.screen_height <= 0.0
-            || (matches!(ev.axis, ScaleAxis::Price) && viewport.price_scale_locked())
+            || (ev.axis.is_price()
+                && ev.axis.target_series().map_or_else(
+                    || viewport.price_scale_locked(),
+                    |series_id| viewport.vertical_viewport_for_series(series_id).is_locked(),
+                ))
         {
             return InteractionResult::default();
         }
@@ -213,6 +223,9 @@ impl InteractionController {
             }
             ScaleAxis::Price => {
                 next.set_price_scale_auto(true);
+            }
+            ScaleAxis::PriceForSeries(series_id) => {
+                next.set_series_price_scale_auto(series_id, true);
             }
         }
 
@@ -392,6 +405,30 @@ impl InteractionController {
                     return InteractionResult::default();
                 }
 
+                if let ScaleAxis::PriceForSeries(series_id) = axis {
+                    let direction = if anchor_pointer_x < 0.0 { -1.0 } else { 1.0 };
+                    let delta = (ev.x - anchor_pointer_x) * direction;
+                    let base = 1.0 + viewport.zoom_step();
+                    let factor = base.powf(-delta / 40.0);
+                    if !base.is_finite() || base <= 0.0 || !factor.is_finite() || factor <= 0.0 {
+                        return InteractionResult::default();
+                    }
+                    let scale = viewport.vertical_viewport_for_series_mut(series_id);
+                    if scale.is_locked() {
+                        return InteractionResult::default();
+                    }
+                    scale.set_auto_scale(false);
+                    let changed = scale.zoom_to_at(
+                        anchor_zoom_y * factor,
+                        anchor_pointer_y / self.screen_height,
+                    );
+                    return InteractionResult {
+                        viewport_changed: changed,
+                        crosshair_changed: true,
+                        crosshair_pos: Some((ev.x, ev.y)),
+                    };
+                }
+
                 let (delta, center_x, center_y) = match axis {
                     ScaleAxis::Time => (
                         ev.y - anchor_pointer_y,
@@ -406,6 +443,7 @@ impl InteractionController {
                             anchor_pointer_y / self.screen_height,
                         )
                     }
+                    ScaleAxis::PriceForSeries(_) => unreachable!(),
                 };
                 let base = 1.0 + viewport.zoom_step();
                 let factor = base.powf(-delta / 40.0);
@@ -424,6 +462,7 @@ impl InteractionController {
                 let (zoom_x, zoom_y) = match axis {
                     ScaleAxis::Time => (anchor_zoom_x * factor, anchor_zoom_y),
                     ScaleAxis::Price => (anchor_zoom_x, anchor_zoom_y * factor),
+                    ScaleAxis::PriceForSeries(_) => unreachable!(),
                 };
 
                 next.set_zoom(anchor_zoom_x, anchor_zoom_y);
@@ -483,6 +522,20 @@ impl InteractionController {
                 return InteractionResult::default();
             }
 
+            if let ScaleAxis::PriceForSeries(series_id) = axis {
+                let scale = viewport.vertical_viewport_for_series_mut(series_id);
+                if scale.is_locked() {
+                    scale.set_locked(false);
+                }
+                scale.set_auto_scale(false);
+                let changed = scale.zoom_to_at(scale.zoom() * factor, ev.y / self.screen_height);
+                return InteractionResult {
+                    viewport_changed: changed,
+                    crosshair_changed: true,
+                    crosshair_pos: Some((ev.x, ev.y)),
+                };
+            }
+
             let mut next = viewport.clone();
             match axis {
                 ScaleAxis::Time => {
@@ -513,6 +566,7 @@ impl InteractionController {
                         candle_count.checked_sub(1),
                     );
                 }
+                ScaleAxis::PriceForSeries(_) => unreachable!(),
             }
 
             let changed = next != *viewport;
@@ -625,6 +679,123 @@ mod native_parity_tests {
         );
         assert!(result.viewport_changed);
         assert!(model.right_offset() < 0.0);
+    }
+
+    #[test]
+    fn price_axis_events_target_the_viewport_assigned_to_the_series() {
+        use crate::series::{CandlestickSeries, SeriesId};
+
+        let left_id = SeriesId::new(701);
+        let overlay_id = SeriesId::new(702);
+        let overlay_scale = crate::price_scale::PriceScaleId::new(9702);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(left_id)).unwrap();
+        model
+            .add_series(CandlestickSeries::new(overlay_id))
+            .unwrap();
+        model
+            .assign_series_to_default_scale(left_id, crate::price_scale::PriceScaleSide::Left)
+            .unwrap();
+        model
+            .add_price_scale(crate::price_scale::PriceScale::new(overlay_scale))
+            .unwrap();
+        model
+            .assign_series_to_scale(overlay_id, overlay_scale)
+            .unwrap();
+
+        let right_before = *model.right_vertical_viewport();
+        let overlay_before = *model.overlay_vertical_viewport(overlay_scale).unwrap();
+        let mut controller = InteractionController::new(1_000.0, 600.0);
+
+        let result = controller.on_event(
+            &mut model,
+            100,
+            &InteractionEvent::Scroll(ScrollEvent {
+                delta_x: 0.0,
+                delta_y: 100.0,
+                axis: Some(ScaleAxis::PriceForSeries(left_id)),
+                x: 10.0,
+                y: 300.0,
+                modifiers: Default::default(),
+            }),
+        );
+        assert!(result.viewport_changed);
+        assert_ne!(
+            model.left_vertical_viewport().zoom(),
+            crate::vertical_viewport::VerticalViewport::default().zoom(),
+        );
+        assert_eq!(model.right_vertical_viewport(), &right_before);
+        assert_eq!(
+            model.overlay_vertical_viewport(overlay_scale).unwrap(),
+            &overlay_before
+        );
+
+        let result = controller.on_event(
+            &mut model,
+            100,
+            &InteractionEvent::Scroll(ScrollEvent {
+                delta_x: 0.0,
+                delta_y: 100.0,
+                axis: Some(ScaleAxis::PriceForSeries(overlay_id)),
+                x: 990.0,
+                y: 300.0,
+                modifiers: Default::default(),
+            }),
+        );
+        assert!(result.viewport_changed);
+        assert_eq!(model.right_vertical_viewport(), &right_before);
+        assert_ne!(
+            model.overlay_vertical_viewport(overlay_scale).unwrap(),
+            &overlay_before
+        );
+    }
+
+    #[test]
+    fn price_axis_drag_and_double_click_target_the_assigned_series_scale() {
+        use crate::series::{CandlestickSeries, SeriesId};
+
+        let left_id = SeriesId::new(711);
+        let right_id = SeriesId::new(712);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(left_id)).unwrap();
+        model.add_series(CandlestickSeries::new(right_id)).unwrap();
+        model
+            .assign_series_to_default_scale(left_id, crate::price_scale::PriceScaleSide::Left)
+            .unwrap();
+        let right_before = *model.right_vertical_viewport();
+        let mut controller = InteractionController::new(1_000.0, 600.0);
+
+        controller.on_event(
+            &mut model,
+            100,
+            &InteractionEvent::AxisPointerDown(AxisPointerDownEvent {
+                axis: ScaleAxis::PriceForSeries(left_id),
+                x: 10.0,
+                y: 300.0,
+            }),
+        );
+        let result = controller.on_event(
+            &mut model,
+            100,
+            &InteractionEvent::PointerDrag(PointerDragEvent { x: 50.0, y: 300.0 }),
+        );
+        assert!(result.viewport_changed);
+        assert_ne!(
+            model.left_vertical_viewport().zoom(),
+            crate::vertical_viewport::VerticalViewport::default().zoom(),
+        );
+        assert_eq!(model.right_vertical_viewport(), &right_before);
+
+        let result = controller.on_event(
+            &mut model,
+            100,
+            &InteractionEvent::AxisDoubleClick(AxisDoubleClickEvent {
+                axis: ScaleAxis::PriceForSeries(left_id),
+            }),
+        );
+        assert!(result.viewport_changed);
+        assert!(model.left_vertical_viewport().is_auto_scaled());
+        assert_eq!(model.right_vertical_viewport(), &right_before);
     }
 
     #[test]

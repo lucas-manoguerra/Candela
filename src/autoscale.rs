@@ -81,6 +81,56 @@ pub fn calculate_visible_price_range_for_chart_model(
     )
 }
 
+pub fn calculate_visible_price_range_for_overlay_scale(
+    model: &ChartModel,
+    scale_id: crate::price_scale::PriceScaleId,
+    visible_range: LogicalRange,
+    candlestick_mode: CandlestickAutoscaleMode,
+    histogram_baseline: Option<f64>,
+) -> Result<AutoscaleResult, AutoscaleError> {
+    if model.price_scales().scale(scale_id).is_none() {
+        return Ok(AutoscaleResult::Empty);
+    }
+
+    let assigned_series = model
+        .series()
+        .iter()
+        .filter(|series| model.price_scales().scale_for_series(series.id()) == Some(scale_id));
+
+    calculate_range_for_series(
+        model.series(),
+        assigned_series,
+        visible_range,
+        candlestick_mode,
+        histogram_baseline,
+    )
+}
+
+pub fn calculate_visible_price_range_for_default_scale(
+    model: &ChartModel,
+    side: crate::price_scale::PriceScaleSide,
+    visible_range: LogicalRange,
+    candlestick_mode: CandlestickAutoscaleMode,
+    histogram_baseline: Option<f64>,
+) -> Result<AutoscaleResult, AutoscaleError> {
+    if side == crate::price_scale::PriceScaleSide::Overlay {
+        return Ok(AutoscaleResult::Empty);
+    }
+
+    let assigned_series = model.series().iter().filter(|series| {
+        model.price_scales().scale_for_series(series.id()).is_none()
+            && model.default_scale_side_for_series(series.id()) == side
+    });
+
+    calculate_range_for_series(
+        model.series(),
+        assigned_series,
+        visible_range,
+        candlestick_mode,
+        histogram_baseline,
+    )
+}
+
 fn calculate_visible_price_range_for_collections(
     series_collection: &SeriesCollection,
     price_scales: &PriceScaleCollection,
@@ -225,6 +275,107 @@ mod tests {
             ),
             Ok(AutoscaleResult::Range(
                 PriceScaleRange::new(90.0, 130.0).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn default_scale_autoscale_isolated_between_left_and_right() {
+        let mut left = CandlestickSeries::new(SeriesId::new(101));
+        left.replace_all([candle(0, 100.0, 110.0, 90.0, 105.0)])
+            .unwrap();
+        let mut right = CandlestickSeries::new(SeriesId::new(102));
+        right
+            .replace_all([candle(0, 1_000.0, 1_100.0, 900.0, 1_050.0)])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(left).unwrap();
+        model.add_series(right).unwrap();
+        model
+            .assign_series_to_default_scale(
+                SeriesId::new(101),
+                crate::price_scale::PriceScaleSide::Left,
+            )
+            .unwrap();
+        let visible = LogicalRange::new(0.0, 0.0).unwrap();
+
+        assert_eq!(
+            calculate_visible_price_range_for_default_scale(
+                &model,
+                crate::price_scale::PriceScaleSide::Left,
+                visible,
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(90.0, 110.0).unwrap()
+            ))
+        );
+        assert_eq!(
+            calculate_visible_price_range_for_default_scale(
+                &model,
+                crate::price_scale::PriceScaleSide::Right,
+                visible,
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(900.0, 1_100.0).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn overlay_scale_autoscale_isolated_per_scale() {
+        let mut first = CandlestickSeries::new(SeriesId::new(111));
+        first
+            .replace_all([candle(0, 100.0, 110.0, 90.0, 105.0)])
+            .unwrap();
+        let mut second = CandlestickSeries::new(SeriesId::new(112));
+        second
+            .replace_all([candle(0, 1_000.0, 1_100.0, 900.0, 1_050.0)])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(first).unwrap();
+        model.add_series(second).unwrap();
+        let first_scale = crate::price_scale::PriceScaleId::new(9111);
+        let second_scale = crate::price_scale::PriceScaleId::new(9112);
+        model
+            .add_price_scale(crate::price_scale::PriceScale::new(first_scale))
+            .unwrap();
+        model
+            .add_price_scale(crate::price_scale::PriceScale::new(second_scale))
+            .unwrap();
+        model
+            .assign_series_to_scale(SeriesId::new(111), first_scale)
+            .unwrap();
+        model
+            .assign_series_to_scale(SeriesId::new(112), second_scale)
+            .unwrap();
+        let visible = LogicalRange::new(0.0, 0.0).unwrap();
+
+        assert_eq!(
+            calculate_visible_price_range_for_overlay_scale(
+                &model,
+                first_scale,
+                visible,
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(90.0, 110.0).unwrap()
+            ))
+        );
+        assert_eq!(
+            calculate_visible_price_range_for_overlay_scale(
+                &model,
+                second_scale,
+                visible,
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(900.0, 1_100.0).unwrap()
             ))
         );
     }
