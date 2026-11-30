@@ -11,6 +11,7 @@ pub mod hit_testing;
 pub mod horizontal_viewport;
 pub mod interaction;
 pub mod layout;
+pub mod localization;
 pub mod logical_range;
 pub mod price_scale;
 pub mod price_scale_collection;

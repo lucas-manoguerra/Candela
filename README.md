@@ -136,3 +136,7 @@ formatted labels and renderer-provided text measurements, identifies marks that 
 near fixed edges, and computes a centered label coordinate constrained to the axis bounds. It
 does not measure fonts or depend on a graphics backend; collision selection and full axis
 rendering parity remain separate work.
+
+### Locale-aware time formatting
+
+`localization` adds the renderer- and platform-neutral `DateTimeLocale` strategy. It supplies short/long month names and hour/minute/second representations to the upstream-compatible `dd`, `MM`, `MMM`, `MMMM`, `yy`, and `yyyy` date-pattern formatter and localized tick-mark formatter. `EnglishUtcLocale` is an explicit deterministic fallback; applications can inject locale data without making the chart core depend on the host OS, UI framework, or an implicit process locale. The provider is also the extension point for a future CLDR/ICU-backed implementation. `formatter_revision` in `TickMarkLabelCache` must change when provider data changes. This is a locale-provider contract, not yet a complete implementation of JavaScript `Intl.DateTimeFormat` negotiation or all CLDR formatting rules.
