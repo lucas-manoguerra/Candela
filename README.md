@@ -8,7 +8,7 @@ graphics backend.
 
 The data_layer module is the first native implementation slice for normalized series rows, whitespace, shared time indexing, and update responses. It is not yet the ChartModel data owner and does not yet cover complete v5.3 time-scale behavior or custom horizontal-scale plugins. Those remain explicit parity work.
 
-The 	ime module introduces UtcTimestamp in the upstream public seconds unit, validated Gregorian BusinessDay values, ChartTime, and the HorizontalScaleBehavior strategy contract. Its default implementation normalizes built-in time values to UTC milliseconds for the current internal index. This contract is not wired into DataLayer yet; that integration is a separate migration step.
+The 	ime module introduces UtcTimestamp in the upstream public seconds unit, validated Gregorian BusinessDay values, ChartTime, and the HorizontalScaleBehavior strategy contract. Its default implementation normalizes built-in time values to UTC milliseconds for the current internal index. This contract is not wired into DataLayer yet; that integration is a separate migration step. The same module now includes the v5.3.0 tick-mark weight values, UTC calendar/intraday boundary classification, first-point spacing estimate, and suffix recalculation semantics; these weights are not yet consumed by the horizontal time-scale tick generator.
 
 The core has no dependency on `egui`, `eframe`, `wgpu`, or application-domain
 modules. Renderer adapters should consume `ChartScene`, `ChartLayout`,

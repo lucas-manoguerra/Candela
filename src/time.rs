@@ -211,3 +211,177 @@ mod tests {
         assert_eq!(IntegerScale.key(&42).unwrap(), 42);
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum TickMarkWeight {
+    LessThanSecond = 0,
+    Second = 10,
+    Minute1 = 20,
+    Minute5 = 21,
+    Minute30 = 22,
+    Hour1 = 30,
+    Hour3 = 31,
+    Hour6 = 32,
+    Hour12 = 33,
+    Day = 50,
+    Month = 60,
+    Year = 70,
+}
+impl TickMarkWeight {
+    pub fn max_for_marks(weights: &[Self]) -> Option<Self> {
+        let mut max = *weights.iter().max()?;
+        if max > Self::Hour1 && max < Self::Day {
+            max = Self::Hour1;
+        }
+        Some(max)
+    }
+}
+pub fn tick_mark_weight_between(previous: UtcTimestamp, current: UtcTimestamp) -> TickMarkWeight {
+    let previous_ms = previous.as_seconds().saturating_mul(1_000);
+    let current_ms = current.as_seconds().saturating_mul(1_000);
+    let (py, pm, pd) = civil_from_days(previous_ms.div_euclid(86_400_000));
+    let (cy, cm, cd) = civil_from_days(current_ms.div_euclid(86_400_000));
+    if cy != py {
+        return TickMarkWeight::Year;
+    }
+    if cm != pm {
+        return TickMarkWeight::Month;
+    }
+    if cd != pd {
+        return TickMarkWeight::Day;
+    }
+    const DIVISORS: [(i64, TickMarkWeight); 8] = [
+        (1_000, TickMarkWeight::Second),
+        (60_000, TickMarkWeight::Minute1),
+        (300_000, TickMarkWeight::Minute5),
+        (1_800_000, TickMarkWeight::Minute30),
+        (3_600_000, TickMarkWeight::Hour1),
+        (10_800_000, TickMarkWeight::Hour3),
+        (21_600_000, TickMarkWeight::Hour6),
+        (43_200_000, TickMarkWeight::Hour12),
+    ];
+    for (divisor, weight) in DIVISORS.iter().rev() {
+        if previous_ms.div_euclid(*divisor) != current_ms.div_euclid(*divisor) {
+            return *weight;
+        }
+    }
+    TickMarkWeight::LessThanSecond
+}
+pub fn fill_tick_mark_weights(times: &[UtcTimestamp], start_index: usize) -> Vec<TickMarkWeight> {
+    let mut weights = vec![TickMarkWeight::LessThanSecond; times.len()];
+    if times.is_empty() || start_index >= times.len() {
+        return weights;
+    }
+    let mut total_time_diff = 0_i128;
+    for index in start_index..times.len() {
+        if index > 0 {
+            weights[index] = tick_mark_weight_between(times[index - 1], times[index]);
+            total_time_diff +=
+                times[index].as_seconds() as i128 - times[index - 1].as_seconds() as i128;
+        }
+    }
+    if start_index == 0 && times.len() > 1 {
+        let intervals = (times.len() - 1) as i128;
+        let average = total_time_diff.div_euclid(intervals)
+            + i128::from(total_time_diff.rem_euclid(intervals) != 0);
+        let prior_seconds = (times[0].as_seconds() as i128 - average)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        weights[0] = tick_mark_weight_between(UtcTimestamp::from_seconds(prior_seconds), times[0]);
+    }
+    weights
+}
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    (year + i64::from(month <= 2), month, day)
+}
+#[cfg(test)]
+mod tick_weight_tests {
+    use super::*;
+    fn ts(v: i64) -> UtcTimestamp {
+        UtcTimestamp::from_seconds(v)
+    }
+    #[test]
+    fn detects_calendar_boundaries() {
+        assert_eq!(
+            tick_mark_weight_between(ts(1_721_001_600 - 1), ts(1_721_001_600)),
+            TickMarkWeight::Day
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(1_721_001_600), ts(1_722_470_400)),
+            TickMarkWeight::Month
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(1_721_001_600), ts(1_735_689_600)),
+            TickMarkWeight::Year
+        );
+    }
+    #[test]
+    fn detects_intraday_divisors() {
+        let b = 1_704_067_200_i64;
+        assert_eq!(
+            tick_mark_weight_between(ts(b), ts(b + 1)),
+            TickMarkWeight::Second
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(b + 59), ts(b + 60)),
+            TickMarkWeight::Minute1
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(b + 4 * 60), ts(b + 5 * 60)),
+            TickMarkWeight::Minute5
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(b + 29 * 60), ts(b + 30 * 60)),
+            TickMarkWeight::Minute30
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(b + 59 * 60), ts(b + 60 * 60)),
+            TickMarkWeight::Hour1
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(b + 2 * 3600), ts(b + 3 * 3600)),
+            TickMarkWeight::Hour3
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(b + 5 * 3600), ts(b + 6 * 3600)),
+            TickMarkWeight::Hour6
+        );
+        assert_eq!(
+            tick_mark_weight_between(ts(b + 11 * 3600), ts(b + 12 * 3600)),
+            TickMarkWeight::Hour12
+        );
+    }
+    #[test]
+    fn guesses_first_weight_from_average_spacing() {
+        let base = 1_721_001_600_i64;
+        let weights = fill_tick_mark_weights(&[ts(base), ts(base + 86_400), ts(base + 172_800)], 0);
+        assert_eq!(weights, vec![TickMarkWeight::Day; 3]);
+    }
+    #[test]
+    fn partial_recalculation_only_changes_suffix() {
+        let weights = fill_tick_mark_weights(&[ts(1), ts(60), ts(120)], 1);
+        assert_eq!(weights[0], TickMarkWeight::LessThanSecond);
+        assert_eq!(weights[1], TickMarkWeight::Minute1);
+        assert_eq!(weights[2], TickMarkWeight::Minute1);
+    }
+    #[test]
+    fn maximum_weight_applies_intraday_rule() {
+        assert_eq!(
+            TickMarkWeight::max_for_marks(&[TickMarkWeight::Hour1, TickMarkWeight::Hour6]),
+            Some(TickMarkWeight::Hour1)
+        );
+        assert_eq!(
+            TickMarkWeight::max_for_marks(&[TickMarkWeight::Day, TickMarkWeight::Month]),
+            Some(TickMarkWeight::Month)
+        );
+        assert_eq!(TickMarkWeight::max_for_marks(&[]), None);
+    }
+}
