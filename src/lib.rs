@@ -15,7 +15,9 @@ pub mod localization;
 pub mod localization_runtime;
 pub use localization::{ChartLocalization, LocalizationOptions};
 pub use localization_runtime::{
-    ChartFormatters, ChartLocalizationRuntime, TickMarkFormatterCallback, TimeFormatterCallback,
+    ChartFormatters, ChartLocalizationRuntime, PercentageFormatterCallback, PriceFormatterCallback,
+    TickMarkFormatterCallback, TickmarksPercentageFormatterCallback,
+    TickmarksPriceFormatterCallback, TimeFormatterCallback,
 };
 pub mod logical_range;
 pub mod price_scale;

@@ -6,11 +6,20 @@ use crate::tick_mark_formatter::TickMarkType;
 pub type TickMarkFormatterCallback =
     dyn Fn(i64, TickMarkType, &str) -> Option<String> + Send + Sync + 'static;
 pub type TimeFormatterCallback = dyn Fn(i64) -> String + Send + Sync + 'static;
+pub type PriceFormatterCallback = dyn Fn(f64) -> String + Send + Sync + 'static;
+pub type TickmarksPriceFormatterCallback = dyn Fn(&[f64]) -> Vec<String> + Send + Sync + 'static;
+pub type PercentageFormatterCallback = dyn Fn(f64) -> String + Send + Sync + 'static;
+pub type TickmarksPercentageFormatterCallback =
+    dyn Fn(&[f64]) -> Vec<String> + Send + Sync + 'static;
 
 #[derive(Clone, Default)]
 pub struct ChartFormatters {
     tick_mark: Option<Arc<TickMarkFormatterCallback>>,
     time: Option<Arc<TimeFormatterCallback>>,
+    price: Option<Arc<PriceFormatterCallback>>,
+    tickmarks_price: Option<Arc<TickmarksPriceFormatterCallback>>,
+    percentage: Option<Arc<PercentageFormatterCallback>>,
+    tickmarks_percentage: Option<Arc<TickmarksPercentageFormatterCallback>>,
     revision: u64,
 }
 
@@ -39,6 +48,77 @@ impl ChartFormatters {
         self
     }
 
+    pub fn with_price_formatter(
+        mut self,
+        revision: u64,
+        callback: impl Fn(f64) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.price = Some(Arc::new(callback));
+        self.revision = revision;
+        self
+    }
+
+    pub fn with_tickmarks_price_formatter(
+        mut self,
+        revision: u64,
+        callback: impl Fn(&[f64]) -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.tickmarks_price = Some(Arc::new(callback));
+        self.revision = revision;
+        self
+    }
+
+    pub fn with_percentage_formatter(
+        mut self,
+        revision: u64,
+        callback: impl Fn(f64) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.percentage = Some(Arc::new(callback));
+        self.revision = revision;
+        self
+    }
+
+    pub fn with_tickmarks_percentage_formatter(
+        mut self,
+        revision: u64,
+        callback: impl Fn(&[f64]) -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.tickmarks_percentage = Some(Arc::new(callback));
+        self.revision = revision;
+        self
+    }
+
+    pub fn format_price_labels(
+        &self,
+        values: &[f64],
+        percentage: bool,
+        fallback: &[String],
+    ) -> Vec<String> {
+        let batch = if percentage {
+            self.tickmarks_percentage.as_ref()
+        } else {
+            self.tickmarks_price.as_ref()
+        };
+        if let Some(formatter) = batch {
+            let labels = formatter(values);
+            if labels.len() == values.len() {
+                return labels;
+            }
+        }
+        let single = if percentage {
+            self.percentage
+                .as_ref()
+                .map(|f| f as &Arc<PercentageFormatterCallback>)
+        } else {
+            self.price
+                .as_ref()
+                .map(|f| f as &Arc<PriceFormatterCallback>)
+        };
+        if let Some(formatter) = single {
+            return values.iter().map(|value| formatter(*value)).collect();
+        }
+        fallback.to_vec()
+    }
     pub fn with_callbacks(
         revision: u64,
         tick_mark: Option<Arc<TickMarkFormatterCallback>>,
@@ -47,10 +127,13 @@ impl ChartFormatters {
         Self {
             tick_mark,
             time,
+            price: None,
+            tickmarks_price: None,
+            percentage: None,
+            tickmarks_percentage: None,
             revision,
         }
     }
-
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -155,6 +238,45 @@ mod tests {
         assert_eq!(ChartFormatters::new().revision(), 0);
     }
 
+    #[test]
+    fn price_tickmarks_callback_receives_complete_values_and_precedes_single_formatter() {
+        let formatters = ChartFormatters::new()
+            .with_price_formatter(2, |value| format!("single:{value}"))
+            .with_tickmarks_price_formatter(3, |values| {
+                values
+                    .iter()
+                    .map(|value| format!("batch:{value}"))
+                    .collect()
+            });
+        assert_eq!(
+            formatters.format_price_labels(&[1.0, 2.0], false, &[]),
+            vec!["batch:1", "batch:2"]
+        );
+        assert_eq!(formatters.revision(), 3);
+    }
+
+    #[test]
+    fn invalid_price_tickmarks_length_falls_back_to_single_formatter() {
+        let formatters = ChartFormatters::new()
+            .with_price_formatter(4, |value| format!("price:{value}"))
+            .with_tickmarks_price_formatter(5, |_| vec!["wrong-length".to_owned()]);
+        assert_eq!(
+            formatters.format_price_labels(&[1.0, 2.0], false, &[]),
+            vec!["price:1", "price:2"]
+        );
+    }
+
+    #[test]
+    fn percentage_callbacks_are_independent_from_price_callbacks() {
+        let formatters = ChartFormatters::new()
+            .with_price_formatter(6, |value| format!("price:{value}"))
+            .with_percentage_formatter(7, |value| format!("percent:{value}%"));
+        assert_eq!(
+            formatters.format_price_labels(&[1.5], true, &[]),
+            vec!["percent:1.5%"]
+        );
+        assert_eq!(formatters.revision(), 7);
+    }
     #[test]
     fn absent_time_callback_uses_localized_crosshair_fallback() {
         let localization = ChartLocalization::new(LocalizationOptions::default()).unwrap();

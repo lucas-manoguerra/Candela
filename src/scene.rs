@@ -1061,12 +1061,78 @@ impl ChartScene<'_> {
                     .formatters()
                     .format_tick_mark(tick.timestamp_ms, mark_type, localization);
         }
+        let price_ticks = price_axis_ticks(PriceAxisConfig {
+            top: layout.plot.top,
+            bottom: layout.plot.bottom,
+            center_price: self.center_price,
+            offset: self.viewport.offset_y(),
+            price_range: self.price_range,
+            zoom: self.viewport.zoom_y(),
+            minimum_tick: self.price_tick_size,
+            scale_type: self.viewport.price_scale_type(),
+            inverted: self.viewport.price_scale_inverted(),
+            percentage_base: self.viewport.price_scale_percentage_base(),
+        });
+        let percentage = self.viewport.price_scale_type() == PriceScaleType::Percentage;
+        let values: Vec<f64> = price_ticks
+            .iter()
+            .map(|tick| {
+                if percentage {
+                    tick.scale_value
+                } else {
+                    tick.value
+                }
+            })
+            .collect();
+        let fallback: Vec<String> = layer
+            .price_axis_labels
+            .iter()
+            .map(|label| label.text.clone())
+            .collect();
+        let labels = runtime
+            .formatters()
+            .format_price_labels(&values, percentage, &fallback);
+        for (label, formatted) in layer.price_axis_labels.iter_mut().zip(labels) {
+            label.text = formatted;
+        }
+        if let Some(marker) = layer.current_price_marker.as_mut() {
+            let marker_value = if percentage {
+                self.viewport
+                    .price_to_scale_value(marker.price)
+                    .unwrap_or(marker.price)
+            } else {
+                marker.price
+            };
+            let fallback = vec![marker.label.clone()];
+            marker.label = runtime
+                .formatters()
+                .format_price_labels(&[marker_value], percentage, &fallback)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+        }
         layer.crosshair = self.build_crosshair_render_with_time_formatter(layout, |timestamp| {
             runtime
                 .formatters()
                 .format_time(timestamp, localization)
                 .ok()
         });
+        if let Some(crosshair) = layer.crosshair.as_mut() {
+            let value = if percentage {
+                self.viewport
+                    .price_to_scale_value(crosshair.price)
+                    .unwrap_or(crosshair.price)
+            } else {
+                crosshair.price
+            };
+            let fallback = vec![crosshair.price_label.clone()];
+            crosshair.price_label = runtime
+                .formatters()
+                .format_price_labels(&[value], percentage, &fallback)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+        }
         layer
     }
     pub fn set_localization_options(&mut self, options: crate::localization::LocalizationOptions) {
