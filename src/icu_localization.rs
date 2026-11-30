@@ -2,6 +2,7 @@ use crate::tick_mark_formatter::{TickMarkFormatter, TickMarkType};
 use icu_calendar::Iso;
 use icu_datetime::fieldsets::{D, M, T, Y, YMD};
 use icu_datetime::input::{Date, Time};
+use icu_datetime::options::Alignment;
 use icu_datetime::{DateTimeFormatter, NoCalendarFormatter};
 use icu_locale::Locale;
 use std::fmt;
@@ -33,7 +34,9 @@ impl std::error::Error for IcuLocalizationError {}
 pub struct IcuDateTimeFormatter {
     locale: Locale,
     year_formatter: DateTimeFormatter<Y>,
+    numeric_month_formatter: DateTimeFormatter<M>,
     month_formatter: DateTimeFormatter<M>,
+    long_month_formatter: DateTimeFormatter<M>,
     day_formatter: DateTimeFormatter<D>,
     date_formatter: DateTimeFormatter<YMD>,
     time_formatter: NoCalendarFormatter<T>,
@@ -46,10 +49,20 @@ impl IcuDateTimeFormatter {
             .map_err(|_| IcuLocalizationError::InvalidLocale(locale.to_owned()))?;
         let year_formatter = DateTimeFormatter::try_new(locale_id.clone().into(), Y::medium())
             .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
+        let numeric_month_formatter = DateTimeFormatter::try_new(
+            locale_id.clone().into(),
+            M::short().with_alignment(Alignment::Column),
+        )
+        .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
         let month_formatter = DateTimeFormatter::try_new(locale_id.clone().into(), M::medium())
             .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
-        let day_formatter = DateTimeFormatter::try_new(locale_id.clone().into(), D::short())
+        let long_month_formatter = DateTimeFormatter::try_new(locale_id.clone().into(), M::long())
             .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
+        let day_formatter = DateTimeFormatter::try_new(
+            locale_id.clone().into(),
+            D::short().with_alignment(Alignment::Column),
+        )
+        .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
         let date_formatter = DateTimeFormatter::try_new(locale_id.clone().into(), YMD::medium())
             .map_err(|_| IcuLocalizationError::FormatterUnavailable(locale.to_owned()))?;
         let time_formatter = NoCalendarFormatter::try_new(locale_id.clone().into(), T::short())
@@ -60,7 +73,9 @@ impl IcuDateTimeFormatter {
         Ok(Self {
             locale: locale_id,
             year_formatter,
+            numeric_month_formatter,
             month_formatter,
+            long_month_formatter,
             day_formatter,
             date_formatter,
             time_formatter,
@@ -75,6 +90,60 @@ impl IcuDateTimeFormatter {
     pub fn format_date(&self, timestamp_ms: i64) -> Result<String, IcuLocalizationError> {
         let date = date_from_timestamp(timestamp_ms)?;
         Ok(self.date_formatter.format(&date).to_string())
+    }
+
+    pub fn format_date_pattern(
+        &self,
+        timestamp_ms: i64,
+        pattern: &str,
+    ) -> Result<String, IcuLocalizationError> {
+        let date = date_from_timestamp(timestamp_ms)?;
+        let mut output = String::with_capacity(pattern.len() + 8);
+        let mut remaining = pattern;
+        while !remaining.is_empty() {
+            let token = ["yyyy", "MMMM", "yy", "MMM", "MM", "dd"]
+                .into_iter()
+                .find(|token| remaining.starts_with(token));
+            if let Some(token) = token {
+                let value = match token {
+                    "yyyy" => self.year_formatter.format(&date).to_string(),
+                    "yy" => self
+                        .year_formatter
+                        .format(&date)
+                        .to_string()
+                        .chars()
+                        .rev()
+                        .take(2)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect(),
+                    "MMMM" => self.long_month_formatter.format(&date).to_string(),
+                    "MMM" => self.month_formatter.format(&date).to_string(),
+                    "MM" => self.numeric_month_formatter.format(&date).to_string(),
+                    "dd" => self.day_formatter.format(&date).to_string(),
+                    _ => unreachable!(),
+                };
+                output.push_str(&value);
+                remaining = &remaining[token.len()..];
+            } else {
+                let character = remaining.chars().next().expect("non-empty pattern");
+                output.push(character);
+                remaining = &remaining[character.len_utf8()..];
+            }
+        }
+        Ok(output)
+    }
+
+    pub fn format_crosshair_time_label(
+        &self,
+        timestamp_ms: i64,
+    ) -> Result<String, IcuLocalizationError> {
+        Ok(format!(
+            "{} {}",
+            self.format_date_pattern(timestamp_ms, "dd/MM")?,
+            self.format_time(timestamp_ms, false)?
+        ))
     }
 
     pub fn format_time(
@@ -209,6 +278,62 @@ mod tests {
         assert!(english.format_time(timestamp, true).unwrap().contains("35"));
     }
 
+    #[test]
+    fn formats_lightweight_charts_date_pattern_tokens_with_locale_data() {
+        let formatter = IcuDateTimeFormatter::new("en-US").unwrap();
+        let timestamp = JANUARY_15_2025_1609_35_UTC;
+        assert_eq!(
+            formatter
+                .format_date_pattern(timestamp, "dd MMM yy")
+                .unwrap(),
+            "15 Jan 25"
+        );
+        assert_eq!(
+            formatter
+                .format_date_pattern(timestamp, "yyyy-MM-dd")
+                .unwrap(),
+            "2025-01-15"
+        );
+        assert_eq!(
+            formatter.format_date_pattern(timestamp, "MMMM").unwrap(),
+            "January"
+        );
+        assert_eq!(
+            formatter.format_date_pattern(timestamp, "MMM").unwrap(),
+            "Jan"
+        );
+        assert_eq!(
+            formatter
+                .format_date_pattern(timestamp, "MM/dd/yyyy")
+                .unwrap(),
+            "01/15/2025"
+        );
+        assert_eq!(
+            formatter
+                .format_date_pattern(timestamp, "yyyy年MM月dd日")
+                .unwrap(),
+            "2025年01月15日"
+        );
+    }
+
+    #[test]
+    fn formats_crosshair_time_using_locale_hour_cycle() {
+        let spanish = IcuDateTimeFormatter::new("es-AR").unwrap();
+        let english = IcuDateTimeFormatter::new("en-US").unwrap();
+        let timestamp = JANUARY_15_2025_1609_35_UTC;
+        assert!(
+            spanish
+                .format_crosshair_time_label(timestamp)
+                .unwrap()
+                .contains("16:09")
+        );
+        assert!(
+            english
+                .format_crosshair_time_label(timestamp)
+                .unwrap()
+                .contains("4:09")
+        );
+    }
     #[test]
     fn formats_individual_tick_mark_fields_with_icu4x() {
         let formatter = IcuDateTimeFormatter::new("en-US").unwrap();

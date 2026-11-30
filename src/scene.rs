@@ -6,6 +6,7 @@ use crate::chart_model::ChartModel;
 use crate::coordinates::{ScreenPoint, VisibleRange, screen_to_chart_point};
 use crate::histogram::HistogramPoint;
 use crate::horizontal_viewport::HorizontalViewport;
+use crate::icu_localization::IcuDateTimeFormatter;
 use crate::layout::ChartLayout;
 use crate::price_scale::PriceScaleType;
 use crate::rendering::{CandleRender, VolumeBarRender};
@@ -548,6 +549,33 @@ mod tests {
     }
 
     #[test]
+    fn localized_crosshair_uses_icu4x_time_formatter() {
+        let start = 1_736_957_375_000;
+        let time_a = TimePoint::new(start, start + 60_000, 60_000).unwrap();
+        let time_b = TimePoint::new(start + 60_000, start + 120_000, 60_000).unwrap();
+        let candles = [
+            CandlestickPoint::new(time_a, 100.0, 105.0, 99.0, 103.0).unwrap(),
+            CandlestickPoint::new(time_b, 103.0, 108.0, 102.0, 106.0).unwrap(),
+        ];
+        let volumes = [
+            HistogramPoint::new(time_a, 500.0).unwrap(),
+            HistogramPoint::new(time_b, 700.0).unwrap(),
+        ];
+        let mut scene = sample_scene(&candles, &volumes);
+        scene.crosshair_pos = Some(ScreenPoint { x: 100.0, y: 100.0 });
+        let layout = ChartLayout::compute(500.0, 400.0);
+        let formatter = IcuDateTimeFormatter::new("en-US").unwrap();
+
+        let crosshair = scene
+            .build_crosshair_render_with_formatter(&layout, Some(&formatter))
+            .unwrap();
+        assert!(crosshair.time_label.contains("4:09"));
+        assert!(crosshair.time_label.contains("15/01"));
+
+        let layer = scene.build_overlay_layer_with_localization(&layout, &formatter);
+        assert!(layer.crosshair.unwrap().time_label.contains("4:09"));
+    }
+    #[test]
     fn crosshair_render_rejects_missing_or_outside_pointer() {
         let scene = ChartScene::empty();
         let layout = ChartLayout::compute(500.0, 400.0);
@@ -941,6 +969,15 @@ impl ChartScene<'_> {
         }
     }
 
+    pub fn build_overlay_layer_with_localization(
+        &self,
+        layout: &ChartLayout,
+        formatter: &IcuDateTimeFormatter,
+    ) -> RenderLayer {
+        let mut layer = self.build_overlay_layer(layout);
+        layer.crosshair = self.build_crosshair_render_with_formatter(layout, Some(formatter));
+        layer
+    }
     pub fn build_current_price_marker(&self, layout: &ChartLayout) -> Option<CurrentPriceMarker> {
         let candle = self.candlestick_points.last()?;
         let price = candle.close();
@@ -986,6 +1023,14 @@ impl ChartScene<'_> {
     }
 
     pub fn build_crosshair_render(&self, layout: &ChartLayout) -> Option<CrosshairRender> {
+        self.build_crosshair_render_with_formatter(layout, None)
+    }
+
+    pub fn build_crosshair_render_with_formatter(
+        &self,
+        layout: &ChartLayout,
+        formatter: Option<&IcuDateTimeFormatter>,
+    ) -> Option<CrosshairRender> {
         let screen = self.crosshair_pos?;
         if !layout.plot.is_valid()
             || self.candlestick_points.is_empty()
@@ -1031,10 +1076,20 @@ impl ChartScene<'_> {
             self.price_tick_size,
             self.viewport.price_scale_type(),
         );
-        let time_label = crate::time_scale::TimeScale::format_logical_time_label(
-            self.candlestick_points,
-            logical,
-        );
+        let time_label = formatter
+            .and_then(|formatter| {
+                crate::time_scale::TimeScale::logical_time_timestamp_ms(
+                    self.candlestick_points,
+                    logical,
+                )
+                .and_then(|timestamp| formatter.format_crosshair_time_label(timestamp).ok())
+            })
+            .unwrap_or_else(|| {
+                crate::time_scale::TimeScale::format_logical_time_label(
+                    self.candlestick_points,
+                    logical,
+                )
+            });
         let time_axis_width = layout.time_axis.right - layout.time_axis.left;
         let time_center = if time_axis_width >= 112.0 {
             screen
