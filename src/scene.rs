@@ -574,6 +574,29 @@ mod tests {
 
         let layer = scene.build_overlay_layer_with_localization(&layout, &formatter);
         assert!(layer.crosshair.unwrap().time_label.contains("4:09"));
+
+        let localization =
+            crate::localization::ChartLocalization::new(crate::localization::LocalizationOptions {
+                locale: "en-US".to_owned(),
+                date_format: "yyyy-MM-dd".to_owned(),
+                time_visible: true,
+                seconds_visible: true,
+            })
+            .unwrap();
+        let localized = scene
+            .build_crosshair_render_with_chart_localization(&layout, &localization)
+            .unwrap();
+        assert!(localized.time_label.starts_with("2025-01-15"));
+        assert!(localized.time_label.contains("4:09:35"));
+        let localized_layer =
+            scene.build_overlay_layer_with_chart_localization(&layout, &localization);
+        assert!(
+            localized_layer
+                .crosshair
+                .unwrap()
+                .time_label
+                .starts_with("2025-01-15")
+        );
     }
     #[test]
     fn crosshair_render_rejects_missing_or_outside_pointer() {
@@ -969,6 +992,15 @@ impl ChartScene<'_> {
         }
     }
 
+    pub fn build_overlay_layer_with_chart_localization(
+        &self,
+        layout: &ChartLayout,
+        localization: &crate::localization::ChartLocalization,
+    ) -> RenderLayer {
+        let mut layer = self.build_overlay_layer(layout);
+        layer.crosshair = self.build_crosshair_render_with_chart_localization(layout, localization);
+        layer
+    }
     pub fn build_overlay_layer_with_localization(
         &self,
         layout: &ChartLayout,
@@ -1031,6 +1063,26 @@ impl ChartScene<'_> {
         layout: &ChartLayout,
         formatter: Option<&IcuDateTimeFormatter>,
     ) -> Option<CrosshairRender> {
+        self.build_crosshair_render_with_time_formatter(layout, |timestamp| {
+            formatter.and_then(|formatter| formatter.format_crosshair_time_label(timestamp).ok())
+        })
+    }
+
+    pub fn build_crosshair_render_with_chart_localization(
+        &self,
+        layout: &ChartLayout,
+        localization: &crate::localization::ChartLocalization,
+    ) -> Option<CrosshairRender> {
+        self.build_crosshair_render_with_time_formatter(layout, |timestamp| {
+            localization.format_crosshair_time_label(timestamp).ok()
+        })
+    }
+
+    fn build_crosshair_render_with_time_formatter(
+        &self,
+        layout: &ChartLayout,
+        formatter: impl FnOnce(i64) -> Option<String>,
+    ) -> Option<CrosshairRender> {
         let screen = self.crosshair_pos?;
         if !layout.plot.is_valid()
             || self.candlestick_points.is_empty()
@@ -1076,20 +1128,17 @@ impl ChartScene<'_> {
             self.price_tick_size,
             self.viewport.price_scale_type(),
         );
-        let time_label = formatter
-            .and_then(|formatter| {
-                crate::time_scale::TimeScale::logical_time_timestamp_ms(
-                    self.candlestick_points,
-                    logical,
-                )
-                .and_then(|timestamp| formatter.format_crosshair_time_label(timestamp).ok())
-            })
-            .unwrap_or_else(|| {
-                crate::time_scale::TimeScale::format_logical_time_label(
-                    self.candlestick_points,
-                    logical,
-                )
-            });
+        let time_label = crate::time_scale::TimeScale::logical_time_timestamp_ms(
+            self.candlestick_points,
+            logical,
+        )
+        .and_then(formatter)
+        .unwrap_or_else(|| {
+            crate::time_scale::TimeScale::format_logical_time_label(
+                self.candlestick_points,
+                logical,
+            )
+        });
         let time_axis_width = layout.time_axis.right - layout.time_axis.left;
         let time_center = if time_axis_width >= 112.0 {
             screen
