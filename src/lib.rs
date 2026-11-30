@@ -28,4 +28,5 @@ pub use scene::{
     ChartScene, ChartSceneConfig, ChartSceneModelError, ChartViewportSnapshot, RenderLayer,
 };
 pub use series_rendering::SeriesRenderStyle;
+pub mod tick_marks;
 pub mod time;

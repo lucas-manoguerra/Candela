@@ -1,5 +1,6 @@
 use crate::series::CandlestickPoint;
 use crate::time::TickMarkWeight;
+use crate::time::fill_tick_mark_weights_milliseconds;
 use crate::time::tick_mark_weight_between_milliseconds;
 use crate::time_point::TimePoint;
 
@@ -21,13 +22,8 @@ impl TimeScale {
         self.timestamps_ms = timestamps.into_iter().collect();
         self.timestamps_ms.sort_unstable();
         self.timestamps_ms.dedup();
-        self.tick_mark_weights = vec![TickMarkWeight::LessThanSecond; self.timestamps_ms.len()];
-        for index in 1..self.timestamps_ms.len() {
-            self.tick_mark_weights[index] = tick_mark_weight_between_milliseconds(
-                self.timestamps_ms[index - 1],
-                self.timestamps_ms[index],
-            );
-        }
+
+        self.tick_mark_weights = fill_tick_mark_weights_milliseconds(&self.timestamps_ms, 0);
     }
 
     pub fn push(&mut self, timestamp_ms: i64) -> bool {
@@ -408,7 +404,7 @@ mod tests {
         assert_eq!(
             scale.tick_mark_weights(),
             &[
-                TickMarkWeight::LessThanSecond,
+                TickMarkWeight::Day,
                 TickMarkWeight::Day,
                 TickMarkWeight::Day
             ]

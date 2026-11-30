@@ -120,3 +120,7 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo doc --workspace --no-deps --locked
 ```
+
+### Horizontal tick marks
+
+The native time scale assigns upstream-compatible temporal weights, estimates the first point's weight from average spacing, and provides a selector for visible axis marks ordered by descending weight priority. `TickMarks` keeps weight buckets, supports incremental suffix replacement, optional data-index filtering, uniform distribution, and cache invalidation when spacing or data revisions change. The module is ready for integration with the time-axis formatter and layout. Existing axis selection remains unchanged until formatting and alignment parity are ported. Full upstream formatting, layout, and rendering parity remains in progress.

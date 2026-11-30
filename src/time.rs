@@ -298,6 +298,30 @@ pub fn fill_tick_mark_weights(times: &[UtcTimestamp], start_index: usize) -> Vec
     }
     weights
 }
+pub(crate) fn fill_tick_mark_weights_milliseconds(
+    times: &[i64],
+    start_index: usize,
+) -> Vec<TickMarkWeight> {
+    let mut weights = vec![TickMarkWeight::LessThanSecond; times.len()];
+    if times.is_empty() || start_index >= times.len() {
+        return weights;
+    }
+    let mut total_time_diff = 0_i128;
+    for index in start_index..times.len() {
+        if index > 0 {
+            weights[index] = tick_mark_weight_between_milliseconds(times[index - 1], times[index]);
+            total_time_diff += times[index] as i128 - times[index - 1] as i128;
+        }
+    }
+    if start_index == 0 && times.len() > 1 {
+        let intervals = (times.len() - 1) as i128;
+        let average = total_time_diff.div_euclid(intervals)
+            + i128::from(total_time_diff.rem_euclid(intervals) != 0);
+        let prior = (times[0] as i128 - average).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        weights[0] = tick_mark_weight_between_milliseconds(prior, times[0]);
+    }
+    weights
+}
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
