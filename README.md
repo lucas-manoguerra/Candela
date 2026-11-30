@@ -128,3 +128,11 @@ The native time scale assigns upstream-compatible temporal weights, estimates th
 ### Tick mark formatting
 
 `tick_mark_formatter` maps temporal weights to upstream tick-mark types and provides UTC-based compact defaults for year, month, day, time, and time-with-seconds labels. Applications can supply a `TickMarkFormatter`; returning `None` falls back to the default formatter. Locale-specific month names and custom formatting remain application-configurable through this neutral contract.
+
+### Time-axis label layout
+
+The time_axis_layout module ports the v5.3 edge-alignment decision independently from drawing. It accepts
+formatted labels and renderer-provided text measurements, identifies marks that need alignment
+near fixed edges, and computes a centered label coordinate constrained to the axis bounds. It
+does not measure fonts or depend on a graphics backend; collision selection and full axis
+rendering parity remain separate work.
