@@ -38,3 +38,5 @@ pub use tick_marks::{TickMark, TickMarkSelectionRequest, TickMarks};
 pub mod time;
 
 pub use time_axis_labels::TimeAxisLabelBuildRequest;
+
+pub mod icu_localization;
