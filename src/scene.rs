@@ -590,6 +590,18 @@ mod tests {
         assert!(localized.time_label.contains("4:09:35"));
         let localized_layer =
             scene.build_overlay_layer_with_chart_localization(&layout, &localization);
+        let legacy_layer = scene.build_overlay_layer(&layout);
+        assert_eq!(
+            localized_layer.time_axis_labels.len(),
+            legacy_layer.time_axis_labels.len()
+        );
+        assert!(
+            localized_layer
+                .time_axis_labels
+                .iter()
+                .zip(legacy_layer.time_axis_labels.iter())
+                .all(|(localized, legacy)| localized.text != legacy.text)
+        );
         assert!(
             localized_layer
                 .crosshair
@@ -998,6 +1010,20 @@ impl ChartScene<'_> {
         localization: &crate::localization::ChartLocalization,
     ) -> RenderLayer {
         let mut layer = self.build_overlay_layer(layout);
+        let ticks = time_axis_ticks(
+            TimeAxisConfig {
+                left: layout.plot.left,
+                right: layout.plot.right,
+                logical_count: self.candle_count,
+            },
+            &self.viewport,
+            self.candlestick_points,
+        );
+        for (label, tick) in layer.time_axis_labels.iter_mut().zip(ticks.iter()) {
+            if let Some(formatted) = localization.format_axis_tick(tick.timestamp_ms, &tick.label) {
+                label.text = formatted;
+            }
+        }
         layer.crosshair = self.build_crosshair_render_with_chart_localization(layout, localization);
         layer
     }

@@ -139,6 +139,22 @@ impl ChartLocalization {
             .format_tick_mark(timestamp_ms, mark_type)
             .ok()
     }
+    pub fn format_axis_tick(&self, timestamp_ms: i64, previous_label: &str) -> Option<String> {
+        let mark_type = if previous_label.contains(':') {
+            if self.options.seconds_visible {
+                TickMarkType::TimeWithSeconds
+            } else {
+                TickMarkType::Time
+            }
+        } else if previous_label.contains('/') && previous_label.len() == 7 {
+            TickMarkType::Month
+        } else if previous_label.contains('/') || previous_label.contains('-') {
+            TickMarkType::DayOfMonth
+        } else {
+            TickMarkType::Year
+        };
+        self.format_tick_mark(timestamp_ms, mark_type)
+    }
 }
 
 impl TickMarkFormatter for ChartLocalization {
