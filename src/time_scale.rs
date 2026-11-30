@@ -1,9 +1,12 @@
 use crate::series::CandlestickPoint;
+use crate::time::TickMarkWeight;
+use crate::time::tick_mark_weight_between_milliseconds;
 use crate::time_point::TimePoint;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TimeScale {
     timestamps_ms: Vec<i64>,
+    tick_mark_weights: Vec<TickMarkWeight>,
 }
 
 impl TimeScale {
@@ -18,6 +21,13 @@ impl TimeScale {
         self.timestamps_ms = timestamps.into_iter().collect();
         self.timestamps_ms.sort_unstable();
         self.timestamps_ms.dedup();
+        self.tick_mark_weights = vec![TickMarkWeight::LessThanSecond; self.timestamps_ms.len()];
+        for index in 1..self.timestamps_ms.len() {
+            self.tick_mark_weights[index] = tick_mark_weight_between_milliseconds(
+                self.timestamps_ms[index - 1],
+                self.timestamps_ms[index],
+            );
+        }
     }
 
     pub fn push(&mut self, timestamp_ms: i64) -> bool {
@@ -27,6 +37,15 @@ impl TimeScale {
             .is_some_and(|last_timestamp| timestamp_ms <= *last_timestamp)
         {
             return false;
+        }
+        if let Some(previous) = self.timestamps_ms.last().copied() {
+            self.tick_mark_weights
+                .push(tick_mark_weight_between_milliseconds(
+                    previous,
+                    timestamp_ms,
+                ));
+        } else {
+            self.tick_mark_weights.push(TickMarkWeight::LessThanSecond);
         }
         self.timestamps_ms.push(timestamp_ms);
         true
@@ -42,6 +61,10 @@ impl TimeScale {
 
     pub fn timestamps(&self) -> &[i64] {
         &self.timestamps_ms
+    }
+
+    pub fn tick_mark_weights(&self) -> &[TickMarkWeight] {
+        &self.tick_mark_weights
     }
 
     pub fn logical_index(&self, timestamp_ms: i64) -> Option<usize> {
@@ -370,6 +393,38 @@ mod tests {
         assert_eq!(
             TimeScale::format_time_axis_label(0, 365 * DAY_MS, None),
             "1970"
+        );
+    }
+
+    #[test]
+    fn rebuild_keeps_tick_weights_aligned_with_sorted_unique_timestamps() {
+        let mut scale = TimeScale::new();
+        let day = 1_721_001_600_000_i64;
+        scale.rebuild([day + 86_400_000, day, day, day + 172_800_000]);
+        assert_eq!(
+            scale.timestamps(),
+            &[day, day + 86_400_000, day + 172_800_000]
+        );
+        assert_eq!(
+            scale.tick_mark_weights(),
+            &[
+                TickMarkWeight::LessThanSecond,
+                TickMarkWeight::Day,
+                TickMarkWeight::Day
+            ]
+        );
+    }
+
+    #[test]
+    fn push_appends_the_matching_tick_weight_and_rejects_invalid_order() {
+        let mut scale = TimeScale::new();
+        let day = 1_721_001_600_000_i64;
+        assert!(scale.push(day));
+        assert!(scale.push(day + 86_400_000));
+        assert!(!scale.push(day + 86_400_000));
+        assert_eq!(
+            scale.tick_mark_weights(),
+            &[TickMarkWeight::LessThanSecond, TickMarkWeight::Day]
         );
     }
 

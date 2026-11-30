@@ -237,8 +237,16 @@ impl TickMarkWeight {
     }
 }
 pub fn tick_mark_weight_between(previous: UtcTimestamp, current: UtcTimestamp) -> TickMarkWeight {
-    let previous_ms = previous.as_seconds().saturating_mul(1_000);
-    let current_ms = current.as_seconds().saturating_mul(1_000);
+    tick_mark_weight_between_milliseconds(
+        previous.as_seconds().saturating_mul(1_000),
+        current.as_seconds().saturating_mul(1_000),
+    )
+}
+
+pub(crate) fn tick_mark_weight_between_milliseconds(
+    previous_ms: i64,
+    current_ms: i64,
+) -> TickMarkWeight {
     let (py, pm, pd) = civil_from_days(previous_ms.div_euclid(86_400_000));
     let (cy, cm, cd) = civil_from_days(current_ms.div_euclid(86_400_000));
     if cy != py {
