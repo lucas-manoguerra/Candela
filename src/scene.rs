@@ -274,6 +274,7 @@ mod tests {
             crosshair_pos: None,
             invalidation_mask: InvalidationMask::none(),
             series_style: SeriesRenderStyle::default(),
+            localization: crate::localization::LocalizationOptions::default(),
         }
     }
 
@@ -638,6 +639,20 @@ mod tests {
     }
 
     #[test]
+    fn configured_overlay_uses_scene_localization_options_and_rejects_invalid_locale() {
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let mut scene = ChartScene::empty();
+        let layer = scene.build_configured_overlay_layer(&layout).unwrap();
+        assert!(layer.time_axis_labels.is_empty());
+
+        scene.set_localization_options(crate::localization::LocalizationOptions {
+            locale: "not_a_locale".to_owned(),
+            ..crate::localization::LocalizationOptions::default()
+        });
+        assert!(scene.build_configured_overlay_layer(&layout).is_err());
+    }
+
+    #[test]
     fn invalidation_mask_none_is_identity() {
         let mask = InvalidationMask {
             level: InvalidationReason::Overlay,
@@ -666,7 +681,7 @@ pub struct RenderLayer {
     pub crosshair: Option<CrosshairRender>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChartSceneConfig {
     pub price_tick_size: f64,
     pub screen_width: f64,
@@ -675,6 +690,7 @@ pub struct ChartSceneConfig {
     pub invalidation_mask: InvalidationMask,
     pub series_style: SeriesRenderStyle,
     pub max_volume: Option<f64>,
+    pub localization: crate::localization::LocalizationOptions,
 }
 
 impl Default for ChartSceneConfig {
@@ -687,6 +703,7 @@ impl Default for ChartSceneConfig {
             invalidation_mask: InvalidationMask::none(),
             series_style: SeriesRenderStyle::default(),
             max_volume: None,
+            localization: crate::localization::LocalizationOptions::default(),
         }
     }
 }
@@ -714,6 +731,7 @@ pub struct ChartScene<'a> {
     pub crosshair_pos: Option<ScreenPoint>,
     pub invalidation_mask: InvalidationMask,
     pub series_style: SeriesRenderStyle,
+    pub localization: crate::localization::LocalizationOptions,
 }
 
 impl<'a> ChartScene<'a> {
@@ -767,6 +785,7 @@ impl<'a> ChartScene<'a> {
             crosshair_pos: config.crosshair_pos,
             invalidation_mask: config.invalidation_mask,
             series_style: config.series_style,
+            localization: config.localization,
         })
     }
 
@@ -798,6 +817,7 @@ impl<'a> ChartScene<'a> {
             crosshair_pos: None,
             invalidation_mask: InvalidationMask::none(),
             series_style: SeriesRenderStyle::default(),
+            localization: crate::localization::LocalizationOptions::default(),
         }
     }
 }
@@ -1002,6 +1022,18 @@ impl ChartScene<'_> {
             crosshair: self.build_crosshair_render(layout),
             ..RenderLayer::default()
         }
+    }
+
+    pub fn build_configured_overlay_layer(
+        &self,
+        layout: &ChartLayout,
+    ) -> Result<RenderLayer, crate::icu_localization::IcuLocalizationError> {
+        let localization = crate::localization::ChartLocalization::new(self.localization.clone())?;
+        Ok(self.build_overlay_layer_with_chart_localization(layout, &localization))
+    }
+
+    pub fn set_localization_options(&mut self, options: crate::localization::LocalizationOptions) {
+        self.localization = options;
     }
 
     pub fn build_overlay_layer_with_chart_localization(
