@@ -1,20 +1,28 @@
 use std::collections::HashSet;
 
-use crate::tick_mark_formatter::{TickMarkFormatOptions, TickMarkFormatter, format_tick_mark};
+use crate::tick_mark_formatter::{TickMarkFormatOptions, TickMarkFormatter};
+use crate::tick_mark_label_cache::TickMarkLabelCache;
 use crate::tick_marks::{TickMarkSelectionRequest, TickMarks};
 use crate::time_axis_layout::{
     TimeAxisLabelCandidate, TimeAxisLabelLayout, TimeAxisLabelLayoutConfig, layout_time_axis_labels,
 };
+
+pub struct TimeAxisLabelBuildRequest<'a> {
+    pub selection: TickMarkSelectionRequest,
+    pub indices_with_data: &'a HashSet<usize>,
+    pub format_options: TickMarkFormatOptions,
+    pub formatter_revision: u64,
+    pub layout: TimeAxisLabelLayoutConfig,
+}
+
 pub fn build_time_axis_labels(
     tick_marks: &mut TickMarks,
-    selection: TickMarkSelectionRequest,
-    indices_with_data: &HashSet<usize>,
-    format_options: TickMarkFormatOptions,
+    label_cache: &mut TickMarkLabelCache,
+    request: TimeAxisLabelBuildRequest<'_>,
     formatter: Option<&dyn TickMarkFormatter>,
-    layout: TimeAxisLabelLayoutConfig,
     mut coordinate_for_index: impl FnMut(usize) -> Option<f64>,
 ) -> Vec<TimeAxisLabelLayout> {
-    let selected = tick_marks.build_visible(selection, indices_with_data);
+    let selected = tick_marks.build_visible(request.selection, request.indices_with_data);
     let candidates = selected
         .into_iter()
         .filter_map(|mark| {
@@ -22,13 +30,19 @@ pub fn build_time_axis_labels(
             Some(TimeAxisLabelCandidate {
                 index: mark.index,
                 coordinate,
-                label: format_tick_mark(mark.timestamp_ms, mark.weight, format_options, formatter),
+                label: label_cache.format(
+                    mark.timestamp_ms,
+                    mark.weight,
+                    request.format_options,
+                    request.formatter_revision,
+                    formatter,
+                ),
                 weight: mark.weight,
             })
         })
         .collect::<Vec<_>>();
 
-    layout_time_axis_labels(&candidates, layout)
+    layout_time_axis_labels(&candidates, request.layout)
 }
 
 #[cfg(test)]
@@ -86,19 +100,40 @@ mod tests {
         }
     }
 
+    fn request<'a>(
+        selection: TickMarkSelectionRequest,
+        indices_with_data: &'a HashSet<usize>,
+        format_options: TickMarkFormatOptions,
+        formatter_revision: u64,
+        layout: TimeAxisLabelLayoutConfig,
+    ) -> TimeAxisLabelBuildRequest<'a> {
+        TimeAxisLabelBuildRequest {
+            selection,
+            indices_with_data,
+            format_options,
+            formatter_revision,
+            layout,
+        }
+    }
+
     #[test]
     fn composes_selection_formatting_coordinates_and_layout() {
         let (mut marks, data) = fixture();
+        let mut cache = TickMarkLabelCache::default();
         let labels = build_time_axis_labels(
             &mut marks,
-            selection(),
-            &data,
-            TickMarkFormatOptions {
-                time_visible: true,
-                seconds_visible: false,
-            },
+            &mut cache,
+            request(
+                selection(),
+                &data,
+                TickMarkFormatOptions {
+                    time_visible: true,
+                    seconds_visible: false,
+                },
+                0,
+                layout(),
+            ),
             None,
-            layout(),
             |index| Some(index as f64 * 10.0),
         );
 
@@ -106,18 +141,24 @@ mod tests {
         assert!(labels.iter().all(|label| label.coordinate.is_finite()));
         assert!(labels.iter().all(|label| !label.label.is_empty()));
         assert!(labels.windows(2).all(|pair| pair[0].index < pair[1].index));
+        assert!(!cache.is_empty());
     }
 
     #[test]
     fn custom_formatter_is_used_by_the_composed_pipeline() {
         let (mut marks, data) = fixture();
+        let mut cache = TickMarkLabelCache::default();
         let labels = build_time_axis_labels(
             &mut marks,
-            selection(),
-            &data,
-            TickMarkFormatOptions::default(),
+            &mut cache,
+            request(
+                selection(),
+                &data,
+                TickMarkFormatOptions::default(),
+                1,
+                layout(),
+            ),
             Some(&PrefixFormatter),
-            layout(),
             |index| Some(index as f64),
         );
 
@@ -129,13 +170,18 @@ mod tests {
     #[test]
     fn missing_coordinates_exclude_only_the_unmappable_tick() {
         let (mut marks, data) = fixture();
+        let mut cache = TickMarkLabelCache::default();
         let labels = build_time_axis_labels(
             &mut marks,
-            selection(),
-            &data,
-            TickMarkFormatOptions::default(),
+            &mut cache,
+            request(
+                selection(),
+                &data,
+                TickMarkFormatOptions::default(),
+                0,
+                layout(),
+            ),
             None,
-            layout(),
             |index| (index != 4).then_some(index as f64),
         );
 
@@ -146,17 +192,22 @@ mod tests {
     fn whitespace_policy_is_applied_before_labels_are_formatted() {
         let (mut marks, _) = fixture();
         let data = [0, 4, 8].into_iter().collect::<HashSet<_>>();
+        let mut cache = TickMarkLabelCache::default();
         let labels = build_time_axis_labels(
             &mut marks,
-            TickMarkSelectionRequest {
-                ignore_whitespace_indices: true,
-                indices_with_data_revision: 1,
-                ..selection()
-            },
-            &data,
-            TickMarkFormatOptions::default(),
+            &mut cache,
+            request(
+                TickMarkSelectionRequest {
+                    ignore_whitespace_indices: true,
+                    indices_with_data_revision: 1,
+                    ..selection()
+                },
+                &data,
+                TickMarkFormatOptions::default(),
+                0,
+                layout(),
+            ),
             None,
-            layout(),
             |index| Some(index as f64),
         );
 
@@ -166,17 +217,22 @@ mod tests {
     #[test]
     fn layout_range_is_respected_after_tick_selection() {
         let (mut marks, data) = fixture();
+        let mut cache = TickMarkLabelCache::default();
         let labels = build_time_axis_labels(
             &mut marks,
-            selection(),
-            &data,
-            TickMarkFormatOptions::default(),
+            &mut cache,
+            request(
+                selection(),
+                &data,
+                TickMarkFormatOptions::default(),
+                0,
+                TimeAxisLabelLayoutConfig {
+                    first_index: 4,
+                    last_index: 8,
+                    ..layout()
+                },
+            ),
             None,
-            TimeAxisLabelLayoutConfig {
-                first_index: 4,
-                last_index: 8,
-                ..layout()
-            },
             |index| Some(index as f64),
         );
 

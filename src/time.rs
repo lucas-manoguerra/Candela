@@ -211,7 +211,7 @@ mod tests {
         assert_eq!(IntegerScale.key(&42).unwrap(), 42);
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum TickMarkWeight {
     LessThanSecond = 0,
