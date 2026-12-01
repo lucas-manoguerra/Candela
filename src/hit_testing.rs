@@ -186,6 +186,7 @@ pub enum HitKind {
     Drawing { drawing_id: HitDrawingId },
     Marker { marker_id: HitMarkerId },
     PriceLine { price: f64 },
+    Crosshair { axis: HitAxis },
     AxisLabel { axis: HitAxis, label: String },
     Overlay { overlay_id: HitOverlayId },
 }
@@ -474,8 +475,8 @@ pub mod r#trait;
 pub use hit_tester::{
     CandleHitTest, CandleRenderHitTest, CrosshairLabelRenderHitTest, HistogramRenderHitTest,
     HitTesterResult, PriceAxisMarkerRenderHitTest, PriceLineRenderHitTest,
-    SceneCrosshairLabelHitTestCandidates, SceneHitTestCandidates,
-    ScenePriceAxisMarkerHitTestCandidates, ScenePriceLineHitTestCandidates,
+    SceneCrosshairLabelHitTestCandidates, SceneCrosshairLineHitTestCandidates,
+    SceneHitTestCandidates, ScenePriceAxisMarkerHitTestCandidates, ScenePriceLineHitTestCandidates,
     SceneVolumeHitTestCandidates, VolumeRenderHitTest, hit_test_all, hit_test_all_in_pane,
     hit_test_all_volume_objects, hit_test_objects, hit_test_objects_in_pane,
     hit_test_volume_objects,
