@@ -44,3 +44,7 @@ See the [Rustdoc policy](rustdoc.md) for public API documentation requirements.
 ## Public API review
 
 Before adding a public item, consider whether it belongs in the stable core, whether a trait or builder is appropriate, how errors are represented, and how the contract will evolve under Semantic Versioning.
+
+## Code review
+
+See the [code review policy](code-review.md) for Candela-specific correctness and merge criteria, the [ChatGPT review prompt](chatgpt-code-review-prompt.md) for a reusable independent review request, and the [review report template](templates/code-review-report.md) for recording findings against an exact PR head SHA.
