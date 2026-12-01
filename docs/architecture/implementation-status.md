@@ -37,7 +37,8 @@ The complete upstream v5.3.0 surface remains larger than the current implementat
 - Remaining pane interaction lifecycle: automatic scene-wide hit-test routing for drawings, markers, price-axis badges and labels, time-axis labels, and arbitrary overlays, plus overlay-scale interaction semantics. Pane-scoped generic object selection and visible left/right price-axis target resolution are implemented. Default right-axis auto-fit, primary drag pan, secondary drag zoom, pane-local plot wheel zoom, series-targeted axis gestures, and pane-specific price-axis/grid/crosshair composition are implemented.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
-- Series-marker scene composition, glyph/text rendering, marker-driven autoscale expansion, hit testing, and interaction semantics.
+- Renderer-neutral series-marker anchor composition for candlestick and independent histogram series, with exact owning-series timestamps, pane/scale mapping, and deterministic z-order.
+- Remaining series-marker glyph/text rendering, marker-driven autoscale expansion, hit testing, and interaction semantics.
 - Remaining upstream series types, series options, price lines, and other chart primitives.
 - Renderer adapter behavior, text measurement, and platform presentation contracts.
 

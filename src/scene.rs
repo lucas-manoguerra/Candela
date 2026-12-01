@@ -9,7 +9,7 @@ use crate::coordinates::{ScreenPoint, VisibleRange, screen_to_chart_point};
 use crate::histogram::HistogramPoint;
 use crate::horizontal_viewport::HorizontalViewport;
 use crate::icu_localization::IcuDateTimeFormatter;
-use crate::layout::ChartLayout;
+use crate::layout::{ChartLayout, Rect};
 use crate::pane::PaneId;
 use crate::price_format::PriceFormat;
 use crate::price_scale::PriceScaleType;
@@ -17,6 +17,9 @@ use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
 use crate::series::CandlestickPoint;
 use crate::series::SeriesId;
 use crate::series_collection::ChartSeriesRef;
+use crate::series_markers::{
+    SeriesMarkerPosition, SeriesMarkerShape, SeriesMarkerZOrder, SeriesMarkers,
+};
 use crate::series_rendering::{
     SeriesRenderContext, SeriesRenderStyle, build_candlestick_render_data_at_indices,
     build_series_render_data,
@@ -996,6 +999,8 @@ pub struct RenderLayer {
     pub series: Vec<SeriesRenderLayer>,
     /// Independent histogram geometry keyed by series and assigned price scale.
     pub histogram_series: Vec<HistogramRenderLayer>,
+    /// Renderer-neutral marker anchors composed from each owning series and its assigned scale.
+    pub series_markers: Vec<SeriesMarkerRender>,
     /// Volume bar geometry for visible observations.
     pub volume_bars: Vec<VolumeBarRender>,
     /// Legacy flattened price-axis labels for the primary axis.
@@ -1052,6 +1057,188 @@ pub struct HistogramRenderLayer {
     pub bars: Vec<HistogramBarRender>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+/// Renderer-neutral marker anchor resolved against its owning series and price scale.
+pub struct SeriesMarkerRender {
+    /// Owning series identity.
+    pub series_id: SeriesId,
+    /// Pane containing the owning series.
+    pub pane_id: PaneId,
+    /// Explicit price scale identifier, when assigned.
+    pub price_scale_id: Option<crate::price_scale::PriceScaleId>,
+    /// Owning series drawing order.
+    pub series_z_order: usize,
+    /// Marker layer relative to series and other primitives.
+    pub marker_z_order: SeriesMarkerZOrder,
+    /// UTC timestamp in milliseconds.
+    pub timestamp_ms: i64,
+    /// Exact shared logical time index.
+    pub logical_index: usize,
+    /// Horizontal screen anchor in pixels.
+    pub x: f32,
+    /// Vertical screen anchor in pixels.
+    pub y: f32,
+    /// Marker position semantics retained for renderer alignment.
+    pub position: SeriesMarkerPosition,
+    /// Marker glyph shape.
+    pub shape: SeriesMarkerShape,
+    /// Marker color.
+    pub color: RenderColor,
+    /// Marker size value from the series-marker API.
+    pub size: f64,
+    /// Optional caller-defined marker identity.
+    pub id: Option<String>,
+    /// Optional marker text.
+    pub text: Option<String>,
+    /// Optional explicit price for price-relative markers.
+    pub price: Option<f64>,
+    /// Stable input order within the owning marker collection.
+    pub marker_order: usize,
+}
+fn marker_anchor_y(
+    position: SeriesMarkerPosition,
+    price: Option<f64>,
+    viewport: &ChartViewportSnapshot,
+    pane_rect: Rect,
+    above_y: f64,
+    below_y: f64,
+    inside_y: f64,
+) -> Option<f64> {
+    match position {
+        SeriesMarkerPosition::AboveBar => Some(above_y),
+        SeriesMarkerPosition::BelowBar => Some(below_y),
+        SeriesMarkerPosition::InBar => Some(inside_y),
+        SeriesMarkerPosition::AtPriceTop
+        | SeriesMarkerPosition::AtPriceBottom
+        | SeriesMarkerPosition::AtPriceMiddle => {
+            viewport.price_to_coordinate(price?, pane_rect.top, pane_rect.bottom)
+        }
+    }
+}
+
+fn compose_candlestick_marker_renders(
+    source: &SeriesSceneContext<'_>,
+    candles: &[CandleRender],
+    pane_rect: Rect,
+) -> Vec<SeriesMarkerRender> {
+    let Some(markers) = source.markers else {
+        return Vec::new();
+    };
+    let marker_z_order = markers.options().z_order();
+    markers
+        .markers()
+        .iter()
+        .enumerate()
+        .filter_map(|(marker_order, marker)| {
+            let point_index = source
+                .points
+                .binary_search_by_key(&marker.timestamp_ms(), |point| point.timestamp_ms())
+                .ok()?;
+            let logical_index = *source.logical_indices.get(point_index)?;
+            let candle = candles
+                .iter()
+                .find(|candle| candle.index == logical_index)?;
+            let y = marker_anchor_y(
+                marker.position(),
+                marker.price(),
+                &source.viewport,
+                pane_rect,
+                f64::from(candle.high_y),
+                f64::from(candle.low_y),
+                f64::from(candle.close_y),
+            )?;
+            let y = y as f32;
+            if !y.is_finite() || !candle.center_x.is_finite() {
+                return None;
+            }
+            Some(SeriesMarkerRender {
+                series_id: source.series_id,
+                pane_id: source.pane_id,
+                price_scale_id: source.price_scale_id,
+                series_z_order: source.z_order,
+                marker_z_order,
+                timestamp_ms: marker.timestamp_ms(),
+                logical_index,
+                x: candle.center_x,
+                y,
+                position: marker.position(),
+                shape: marker.shape(),
+                color: marker.color(),
+                size: marker.size(),
+                id: marker.id().map(str::to_owned),
+                text: marker.text().map(str::to_owned),
+                price: marker.price(),
+                marker_order,
+            })
+        })
+        .collect()
+}
+
+fn compose_histogram_marker_renders(
+    source: &HistogramSceneContext<'_>,
+    bars: &[HistogramBarRender],
+    pane_rect: Rect,
+) -> Vec<SeriesMarkerRender> {
+    let Some(markers) = source.markers else {
+        return Vec::new();
+    };
+    let marker_z_order = markers.options().z_order();
+    markers
+        .markers()
+        .iter()
+        .enumerate()
+        .filter_map(|(marker_order, marker)| {
+            let point_index = source
+                .points
+                .binary_search_by_key(&marker.timestamp_ms(), |point| point.timestamp_ms())
+                .ok()?;
+            let logical_index = *source.logical_indices.get(point_index)?;
+            let bar = bars.iter().find(|bar| bar.index == logical_index)?;
+            let top_y = f64::from(bar.top_y);
+            let bottom_y = f64::from(bar.bottom_y);
+            let y = marker_anchor_y(
+                marker.position(),
+                marker.price(),
+                &source.viewport,
+                pane_rect,
+                top_y,
+                bottom_y,
+                (top_y + bottom_y) / 2.0,
+            )?;
+            let y = y as f32;
+            if !y.is_finite() || !bar.center_x.is_finite() {
+                return None;
+            }
+            Some(SeriesMarkerRender {
+                series_id: source.series_id,
+                pane_id: source.pane_id,
+                price_scale_id: source.price_scale_id,
+                series_z_order: source.z_order,
+                marker_z_order,
+                timestamp_ms: marker.timestamp_ms(),
+                logical_index,
+                x: bar.center_x,
+                y,
+                position: marker.position(),
+                shape: marker.shape(),
+                color: marker.color(),
+                size: marker.size(),
+                id: marker.id().map(str::to_owned),
+                text: marker.text().map(str::to_owned),
+                price: marker.price(),
+                marker_order,
+            })
+        })
+        .collect()
+}
+
+fn marker_z_order_rank(z_order: SeriesMarkerZOrder) -> u8 {
+    match z_order {
+        SeriesMarkerZOrder::Normal => 0,
+        SeriesMarkerZOrder::AboveSeries => 1,
+        SeriesMarkerZOrder::Top => 2,
+    }
+}
 #[derive(Debug, Clone)]
 struct HistogramSceneContext<'a> {
     series_id: SeriesId,
@@ -1060,6 +1247,7 @@ struct HistogramSceneContext<'a> {
     z_order: usize,
     points: &'a [HistogramPoint],
     logical_indices: Vec<usize>,
+    markers: Option<&'a SeriesMarkers>,
     baseline: f64,
     viewport: ChartViewportSnapshot,
 }
@@ -1072,6 +1260,7 @@ struct SeriesSceneContext<'a> {
     z_order: usize,
     points: &'a [CandlestickPoint],
     logical_indices: Vec<usize>,
+    markers: Option<&'a SeriesMarkers>,
     viewport: ChartViewportSnapshot,
 }
 
@@ -1224,6 +1413,7 @@ impl<'a> ChartScene<'a> {
                         .unwrap_or(usize::MAX),
                     points: candles.points(),
                     logical_indices,
+                    markers: model.series_markers(candles.id()),
                     viewport: ChartViewportSnapshot::new(
                         *model.horizontal_viewport(),
                         *model.vertical_viewport_for_series(candles.id()),
@@ -1265,6 +1455,7 @@ impl<'a> ChartScene<'a> {
                         .unwrap_or(usize::MAX),
                     points: histogram.points(),
                     logical_indices,
+                    markers: model.series_markers(histogram.id()),
                     baseline: histogram.baseline().unwrap_or(0.0),
                     viewport: ChartViewportSnapshot::new(
                         *model.horizontal_viewport(),
@@ -2693,10 +2884,52 @@ impl ChartScene<'_> {
             .collect::<Vec<_>>();
         histogram_series.sort_by_key(|layer| layer.z_order);
 
+        let mut series_markers = self
+            .series_contexts
+            .iter()
+            .filter_map(|source| {
+                let pane_rect = layout.pane_rect(source.pane_id)?;
+                let layer = series
+                    .iter()
+                    .find(|layer| layer.series_id == source.series_id)?;
+                Some(compose_candlestick_marker_renders(
+                    source,
+                    &layer.candles,
+                    pane_rect,
+                ))
+            })
+            .flatten()
+            .chain(
+                self.histogram_contexts
+                    .iter()
+                    .filter_map(|source| {
+                        let pane_rect = layout.pane_rect(source.pane_id)?;
+                        let layer = histogram_series
+                            .iter()
+                            .find(|layer| layer.series_id == source.series_id)?;
+                        Some(compose_histogram_marker_renders(
+                            source,
+                            &layer.bars,
+                            pane_rect,
+                        ))
+                    })
+                    .flatten(),
+            )
+            .collect::<Vec<_>>();
+        series_markers.sort_by_key(|marker| {
+            (
+                marker_z_order_rank(marker.marker_z_order),
+                marker.series_z_order,
+                marker.logical_index,
+                marker.marker_order,
+            )
+        });
+
         RenderLayer {
             candles,
             series,
             histogram_series,
+            series_markers,
             volume_bars,
             ..RenderLayer::default()
         }
@@ -3225,6 +3458,7 @@ mod model_scene_tests {
         model.add_series(primary).unwrap();
         model.add_series(secondary).unwrap();
         model.add_histogram_series(histogram).unwrap();
+
         model.add_price_scale(PriceScale::new(scale_id)).unwrap();
         model
             .assign_series_to_scale(secondary_id, scale_id)
@@ -3385,6 +3619,7 @@ mod model_scene_tests {
         let mut model = ChartModel::new();
         model.add_series(candles).unwrap();
         model.add_histogram_series(histogram).unwrap();
+
         assert!(model.horizontal_viewport_mut().set_bar_spacing(100.0));
 
         let mut scene =
@@ -3780,6 +4015,7 @@ mod model_scene_tests {
         model.add_series(first).unwrap();
         model.add_series(second).unwrap();
         model.add_histogram_series(histogram).unwrap();
+
         model
             .add_price_scale(crate::price_scale::PriceScale::new(scale_id))
             .unwrap();
@@ -3834,5 +4070,321 @@ mod model_scene_tests {
             .unwrap_err(),
             ChartSceneModelError::UnknownHistogramSeries(SeriesId::new(99))
         );
+    }
+}
+
+#[cfg(test)]
+mod series_marker_scene_tests {
+    use super::*;
+    use crate::chart_model::ChartModel;
+    use crate::histogram::{HistogramPoint, HistogramSeries};
+    use crate::series::{CandlestickPoint, CandlestickSeries};
+    use crate::series_markers::{SeriesMarker, SeriesMarkersOptions};
+    use crate::time_point::TimePoint;
+
+    #[test]
+    fn scene_composes_marker_anchors_metadata_sparse_times_and_z_order() {
+        let candle_id = SeriesId::new(90_001);
+        let above_series_id = SeriesId::new(90_002);
+        let histogram_id = SeriesId::new(90_003);
+        let first_time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let second_time = TimePoint::new(60_000, 120_000, 60_000).unwrap();
+
+        let first_points = [
+            CandlestickPoint::new(first_time, 10.0, 13.0, 8.0, 11.0).unwrap(),
+            CandlestickPoint::new(second_time, 12.0, 18.0, 11.0, 16.0).unwrap(),
+        ];
+        let mut candle = CandlestickSeries::new(candle_id);
+        candle.replace_all(first_points).unwrap();
+        let mut above_series = CandlestickSeries::new(above_series_id);
+        above_series
+            .replace_all([
+                CandlestickPoint::new(first_time, 20.0, 23.0, 18.0, 21.0).unwrap(),
+                CandlestickPoint::new(second_time, 22.0, 28.0, 21.0, 26.0).unwrap(),
+            ])
+            .unwrap();
+        let mut histogram = HistogramSeries::new(histogram_id);
+        histogram
+            .replace_all([HistogramPoint::new(first_time, 3.0).unwrap()])
+            .unwrap();
+
+        let mut model = ChartModel::new();
+        model.add_series(candle).unwrap();
+        model.add_series(above_series).unwrap();
+        model.add_histogram_series(histogram).unwrap();
+        let secondary_pane_id = PaneId::new(90_004);
+        let secondary_scale_id = crate::price_scale::PriceScaleId::new(90_005);
+        model.add_pane(secondary_pane_id, 1.0).unwrap();
+        model
+            .assign_series_to_pane(above_series_id, secondary_pane_id)
+            .unwrap();
+        let mut secondary_scale = crate::price_scale::PriceScale::new(secondary_scale_id);
+        secondary_scale.set_side(crate::price_scale::PriceScaleSide::Left);
+        model.add_price_scale(secondary_scale).unwrap();
+        model
+            .assign_series_to_scale(above_series_id, secondary_scale_id)
+            .unwrap();
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(above_series_id)
+                .set_reference(10.0, 20.0)
+        );
+
+        let markers = [
+            SeriesMarker::new(
+                second_time.open_time_ms(),
+                SeriesMarkerPosition::AboveBar,
+                SeriesMarkerShape::Circle,
+                RenderColor::GREEN,
+                None,
+            )
+            .unwrap()
+            .with_id("above")
+            .with_text("A")
+            .with_size(1.25)
+            .unwrap(),
+            SeriesMarker::new(
+                second_time.open_time_ms(),
+                SeriesMarkerPosition::BelowBar,
+                SeriesMarkerShape::Square,
+                RenderColor::RED,
+                None,
+            )
+            .unwrap(),
+            SeriesMarker::new(
+                second_time.open_time_ms(),
+                SeriesMarkerPosition::InBar,
+                SeriesMarkerShape::ArrowUp,
+                RenderColor::rgba(0, 0, 255, 255),
+                None,
+            )
+            .unwrap(),
+            SeriesMarker::new(
+                second_time.open_time_ms(),
+                SeriesMarkerPosition::AtPriceTop,
+                SeriesMarkerShape::ArrowDown,
+                RenderColor::GREEN,
+                Some(13.0),
+            )
+            .unwrap(),
+            SeriesMarker::new(
+                second_time.open_time_ms(),
+                SeriesMarkerPosition::AtPriceBottom,
+                SeriesMarkerShape::Circle,
+                RenderColor::RED,
+                Some(14.0),
+            )
+            .unwrap(),
+            SeriesMarker::new(
+                second_time.open_time_ms(),
+                SeriesMarkerPosition::AtPriceMiddle,
+                SeriesMarkerShape::Square,
+                RenderColor::rgba(0, 0, 255, 255),
+                Some(15.0),
+            )
+            .unwrap(),
+        ];
+        model.set_series_markers(candle_id, markers).unwrap();
+        model
+            .set_series_markers_options(
+                candle_id,
+                SeriesMarkersOptions::new().with_z_order(SeriesMarkerZOrder::Top),
+            )
+            .unwrap();
+
+        let above_marker = SeriesMarker::new(
+            second_time.open_time_ms(),
+            SeriesMarkerPosition::AboveBar,
+            SeriesMarkerShape::ArrowUp,
+            RenderColor::GREEN,
+            None,
+        )
+        .unwrap();
+        let above_price_marker = SeriesMarker::new(
+            second_time.open_time_ms(),
+            SeriesMarkerPosition::AtPriceMiddle,
+            SeriesMarkerShape::Square,
+            RenderColor::rgba(0, 0, 255, 255),
+            Some(25.0),
+        )
+        .unwrap();
+        model
+            .set_series_markers(above_series_id, [above_marker, above_price_marker])
+            .unwrap();
+        model
+            .set_series_markers_options(
+                above_series_id,
+                SeriesMarkersOptions::new().with_z_order(SeriesMarkerZOrder::AboveSeries),
+            )
+            .unwrap();
+
+        let histogram_marker = SeriesMarker::new(
+            first_time.open_time_ms(),
+            SeriesMarkerPosition::AboveBar,
+            SeriesMarkerShape::Circle,
+            RenderColor::RED,
+            None,
+        )
+        .unwrap();
+        let unresolved_histogram_marker = SeriesMarker::new(
+            second_time.open_time_ms(),
+            SeriesMarkerPosition::BelowBar,
+            SeriesMarkerShape::Square,
+            RenderColor::rgba(0, 0, 255, 255),
+            None,
+        )
+        .unwrap();
+        model
+            .set_series_markers(
+                histogram_id,
+                [histogram_marker, unresolved_histogram_marker],
+            )
+            .unwrap();
+
+        let scene =
+            ChartScene::from_model(&model, candle_id, histogram_id, ChartSceneConfig::default())
+                .unwrap();
+        let (left_count, right_count) = model.price_axis_counts_for_panes();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            800.0,
+            500.0,
+            left_count,
+            right_count,
+            model.panes().panes(),
+        );
+        let layer = scene.build_series_layer(&layout);
+
+        assert_eq!(layer.series_markers.len(), 9);
+        assert_eq!(layer.series_markers[0].series_id, histogram_id);
+        assert_eq!(
+            layer.series_markers[0].marker_z_order,
+            SeriesMarkerZOrder::Normal,
+        );
+        assert!(
+            layer.series_markers[1..3]
+                .iter()
+                .all(|marker| marker.series_id == above_series_id)
+        );
+        assert!(
+            layer.series_markers[1..3]
+                .iter()
+                .all(|marker| marker.marker_z_order == SeriesMarkerZOrder::AboveSeries)
+        );
+        assert!(
+            layer.series_markers[1..3]
+                .iter()
+                .all(|marker| marker.pane_id == secondary_pane_id)
+        );
+        assert!(
+            layer.series_markers[1..3]
+                .iter()
+                .all(|marker| marker.price_scale_id == Some(secondary_scale_id))
+        );
+        assert!(
+            layer.series_markers[3..]
+                .iter()
+                .all(|marker| marker.series_id == candle_id)
+        );
+        assert!(
+            layer.series_markers[3..]
+                .iter()
+                .all(|marker| marker.marker_z_order == SeriesMarkerZOrder::Top)
+        );
+        let candle_layer = layer
+            .series
+            .iter()
+            .find(|series| series.series_id == candle_id)
+            .unwrap();
+        let candle_geometry = candle_layer
+            .candles
+            .iter()
+            .find(|candle| candle.index == 1)
+            .unwrap();
+        let candle_markers = &layer.series_markers[3..];
+        assert_eq!(
+            candle_markers
+                .iter()
+                .map(|marker| marker.position)
+                .collect::<Vec<_>>(),
+            [
+                SeriesMarkerPosition::AboveBar,
+                SeriesMarkerPosition::BelowBar,
+                SeriesMarkerPosition::InBar,
+                SeriesMarkerPosition::AtPriceTop,
+                SeriesMarkerPosition::AtPriceBottom,
+                SeriesMarkerPosition::AtPriceMiddle,
+            ],
+        );
+        assert_eq!(
+            candle_markers
+                .iter()
+                .map(|marker| marker.marker_order)
+                .collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5],
+        );
+        assert_eq!(candle_markers[0].logical_index, 1);
+        assert_eq!(candle_markers[0].timestamp_ms, second_time.open_time_ms());
+        assert_eq!(candle_markers[0].x, candle_geometry.center_x);
+        assert_eq!(candle_markers[0].y, candle_geometry.high_y);
+        assert_eq!(candle_markers[0].id.as_deref(), Some("above"));
+        assert_eq!(candle_markers[0].text.as_deref(), Some("A"));
+        assert_eq!(candle_markers[0].size, 1.25);
+        assert_eq!(candle_markers[0].shape, SeriesMarkerShape::Circle);
+        assert_eq!(candle_markers[0].color, RenderColor::GREEN);
+        assert_eq!(candle_markers[1].y, candle_geometry.low_y);
+        assert_eq!(candle_markers[2].y, candle_geometry.close_y);
+
+        let pane_rect = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        for (marker, price) in candle_markers[3..].iter().zip([13.0, 14.0, 15.0]) {
+            assert_eq!(
+                marker.y,
+                scene
+                    .viewport
+                    .price_to_coordinate(price, pane_rect.top, pane_rect.bottom)
+                    .unwrap() as f32,
+            );
+            assert_eq!(marker.price, Some(price));
+        }
+
+        let above_series_markers = &layer.series_markers[1..3];
+        let above_series_layer = layer
+            .series
+            .iter()
+            .find(|series| series.series_id == above_series_id)
+            .unwrap();
+        let above_candle = above_series_layer
+            .candles
+            .iter()
+            .find(|candle| candle.index == 1)
+            .unwrap();
+        assert_eq!(above_series_markers[0].y, above_candle.high_y);
+        let secondary_rect = layout.pane_rect(secondary_pane_id).unwrap();
+        let above_series_context = scene
+            .series_contexts
+            .iter()
+            .find(|context| context.series_id == above_series_id)
+            .unwrap();
+        assert_eq!(
+            above_series_markers[1].y,
+            above_series_context
+                .viewport
+                .price_to_coordinate(25.0, secondary_rect.top, secondary_rect.bottom)
+                .unwrap() as f32,
+        );
+        assert_eq!(above_series_markers[1].price, Some(25.0));
+
+        let histogram_markers = layer
+            .series_markers
+            .iter()
+            .filter(|marker| marker.series_id == histogram_id)
+            .collect::<Vec<_>>();
+        assert_eq!(histogram_markers.len(), 1);
+        let histogram_layer = layer
+            .histogram_series
+            .iter()
+            .find(|series| series.series_id == histogram_id)
+            .unwrap();
+        assert_eq!(histogram_markers[0].logical_index, 0);
+        assert_eq!(histogram_markers[0].y, histogram_layer.bars[0].top_y,);
     }
 }
