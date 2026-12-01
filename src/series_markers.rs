@@ -57,7 +57,7 @@ pub enum SeriesMarkerZOrder {
 /// Validation failures when constructing a series marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeriesMarkerError {
-    /// Marker size must be finite and greater than zero.
+    /// Marker size must be finite and non-negative.
     InvalidSize,
     /// An explicit marker price must be finite.
     NonFinitePrice,
@@ -70,9 +70,7 @@ pub enum SeriesMarkerError {
 impl std::fmt::Display for SeriesMarkerError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidSize => {
-                formatter.write_str("marker size must be finite and greater than zero")
-            }
+            Self::InvalidSize => formatter.write_str("marker size must be finite and non-negative"),
             Self::NonFinitePrice => formatter.write_str("marker price must be finite"),
             Self::MissingPrice => {
                 formatter.write_str("price-relative marker positions require a price")
@@ -187,9 +185,9 @@ impl SeriesMarker {
         self
     }
 
-    /// Sets a finite positive marker size.
+    /// Sets a finite non-negative marker size. A size of zero suppresses the glyph.
     pub fn with_size(mut self, size: f64) -> Result<Self, SeriesMarkerError> {
-        if !size.is_finite() || size <= 0.0 {
+        if !size.is_finite() || size < 0.0 {
             return Err(SeriesMarkerError::InvalidSize);
         }
         self.size = size;
@@ -402,7 +400,8 @@ mod tests {
     #[test]
     fn marker_size_and_optional_price_reject_non_finite_values() {
         let base = marker(1, SeriesMarkerPosition::InBar).unwrap();
-        for size in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(base.clone().with_size(0.0).unwrap().size(), 0.0);
+        for size in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
                 base.clone().with_size(size).unwrap_err(),
                 SeriesMarkerError::InvalidSize

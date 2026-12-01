@@ -1092,11 +1092,100 @@ pub struct SeriesMarkerRender {
     /// Horizontal screen coordinate of the owning time point, in pixels.
     pub x: f32,
     /// Vertical screen coordinate of the resolved market-price anchor, in pixels.
-    ///
-    /// The renderer uses `position` to align the marker shape around this anchor.
     pub y: f32,
+    /// Nominal glyph height after applying the marker size multiplier.
+    pub glyph_size: f32,
+    /// Final shape-specific glyph size in screen pixels.
+    pub shape_size: f32,
+    /// Arrow shaft width, when the marker uses an arrow shape.
+    pub arrow_base_width: Option<f32>,
+    /// Spacing margin used between stacked glyphs, in screen pixels.
+    pub shape_margin: f32,
+    /// Vertical center of the marker glyph after position and stacking offsets.
+    pub glyph_y: f32,
+    /// Optional measured label rectangle, centered horizontally on the marker.
+    pub text_layout: Option<SeriesMarkerTextRender>,
     /// Original position within the owning collection.
     pub collection_index: usize,
+}
+
+/// Backend-provided dimensions for a marker label, in screen pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeriesMarkerTextMetrics {
+    /// Measured label width in screen pixels.
+    pub width: f32,
+    /// Measured label height in screen pixels.
+    pub height: f32,
+}
+
+/// Renderer-neutral position and measured bounds for a marker label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeriesMarkerTextRender {
+    /// Label content.
+    pub content: String,
+    /// Left edge of the label, in screen pixels.
+    pub x: f32,
+    /// Vertical center of the label, in screen pixels.
+    pub y: f32,
+    /// Measured label width in screen pixels.
+    pub width: f32,
+    /// Measured label height in screen pixels.
+    pub height: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MarkerStackOffsets {
+    above: f64,
+    below: f64,
+}
+
+fn ceil_odd(value: f64) -> f64 {
+    let rounded = value.ceil();
+    if rounded.rem_euclid(2.0) == 0.0 {
+        rounded - 1.0
+    } else {
+        rounded
+    }
+}
+
+fn ceil_even(value: f64) -> f64 {
+    let rounded = value.ceil();
+    if rounded.rem_euclid(2.0) == 0.0 {
+        rounded
+    } else {
+        rounded - 1.0
+    }
+}
+
+fn marker_shape_height(bar_spacing: f64) -> Option<f64> {
+    if !bar_spacing.is_finite() || bar_spacing <= 0.0 {
+        return None;
+    }
+    let clamped = bar_spacing.clamp(12.0, 30.0);
+    let even = ceil_even(ceil_odd(clamped));
+    even.is_finite().then_some(even)
+}
+
+fn marker_shape_margin(bar_spacing: f64) -> Option<f64> {
+    if !bar_spacing.is_finite() || bar_spacing <= 0.0 {
+        return None;
+    }
+    let clamped = bar_spacing.clamp(12.0, 30.0);
+    let margin = ceil_odd(clamped * 0.1).max(3.0);
+    margin.is_finite().then_some(margin)
+}
+
+fn marker_glyph_size(shape: SeriesMarkerShape, base_size: f64) -> Option<f64> {
+    if base_size == 0.0 {
+        return Some(0.0);
+    }
+    let coefficient = match shape {
+        SeriesMarkerShape::Circle => 0.8,
+        SeriesMarkerShape::Square => 0.7,
+        SeriesMarkerShape::ArrowUp | SeriesMarkerShape::ArrowDown => 1.0,
+    };
+    let size = ceil_odd(base_size.max(12.0) * coefficient);
+    (size.is_finite() && size <= f32::MAX as f64).then_some(size)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2613,12 +2702,37 @@ impl ChartScene<'_> {
         })
     }
 
-    /// Resolves marker timestamps and market-price anchors into screen coordinates.
+    /// Resolves marker anchors and glyph geometry into screen coordinates.
     ///
     /// Marker timestamps must exist in the owning series. The returned instances
     /// preserve collection order within each series and are sorted by marker layer,
-    /// then by the owning series draw order.
+    /// then by the owning series draw order. Label content is preserved, but measured
+    /// label geometry is available only through [`Self::build_series_marker_layer_with_text_metrics`].
     pub fn build_series_marker_layer(&self, layout: &ChartLayout) -> Vec<SeriesMarkerRender> {
+        self.build_series_marker_layer_impl(layout, None)
+    }
+
+    /// Resolves marker glyph and optional label geometry using backend-provided text metrics.
+    ///
+    /// The callback must return measured text dimensions in screen pixels for the
+    /// renderer's chosen font and device scale. Non-finite or negative dimensions
+    /// suppress only that label's layout; the marker glyph and original text remain.
+    pub fn build_series_marker_layer_with_text_metrics<F>(
+        &self,
+        layout: &ChartLayout,
+        mut measure_text: F,
+    ) -> Vec<SeriesMarkerRender>
+    where
+        F: FnMut(&str) -> SeriesMarkerTextMetrics,
+    {
+        self.build_series_marker_layer_impl(layout, Some(&mut measure_text))
+    }
+
+    fn build_series_marker_layer_impl(
+        &self,
+        layout: &ChartLayout,
+        mut measure_text: Option<&mut dyn FnMut(&str) -> SeriesMarkerTextMetrics>,
+    ) -> Vec<SeriesMarkerRender> {
         if !layout.is_valid() || self.candle_count == 0 {
             return Vec::new();
         }
@@ -2634,8 +2748,33 @@ impl ChartScene<'_> {
             if visible.is_empty() {
                 continue;
             }
+            let Some(base_shape_height) = marker_shape_height(viewport.candle_spacing()) else {
+                continue;
+            };
+            let Some(shape_margin) = marker_shape_margin(viewport.candle_spacing()) else {
+                continue;
+            };
+            let mut ordered_markers = source
+                .markers
+                .markers()
+                .iter()
+                .enumerate()
+                .collect::<Vec<_>>();
+            ordered_markers.sort_by_key(|(_, marker)| marker.timestamp_ms());
+            let mut current_timestamp = None;
+            let mut stack_offsets = MarkerStackOffsets {
+                above: shape_margin,
+                below: shape_margin,
+            };
 
-            for (collection_index, marker) in source.markers.markers().iter().enumerate() {
+            for (collection_index, marker) in ordered_markers {
+                if current_timestamp != Some(marker.timestamp_ms()) {
+                    current_timestamp = Some(marker.timestamp_ms());
+                    stack_offsets = MarkerStackOffsets {
+                        above: shape_margin,
+                        below: shape_margin,
+                    };
+                }
                 let Ok(point_index) = source
                     .points
                     .binary_search_by_key(&marker.timestamp_ms(), |point| point.timestamp_ms)
@@ -2677,13 +2816,115 @@ impl ChartScene<'_> {
                     self.candle_count.checked_sub(1),
                     layout.plot_width(),
                 ) + pane_rect.left;
-                let Some(y) = viewport.price_to_coordinate(price, pane_rect.top, pane_rect.bottom)
+                let Some(anchor_y) =
+                    viewport.price_to_coordinate(price, pane_rect.top, pane_rect.bottom)
                 else {
                     continue;
                 };
-                if !x.is_finite() || !y.is_finite() || !price.is_finite() {
+                let base_size = base_shape_height * marker.size();
+                let Some(shape_size) = marker_glyph_size(marker.shape(), base_size) else {
+                    continue;
+                };
+                let half_base_size = base_size / 2.0;
+                if !x.is_finite()
+                    || x.abs() > f32::MAX as f64
+                    || !anchor_y.is_finite()
+                    || anchor_y.abs() > f32::MAX as f64
+                    || !price.is_finite()
+                    || !base_size.is_finite()
+                    || base_size > f32::MAX as f64
+                {
                     continue;
                 }
+
+                let measured_text =
+                    marker
+                        .text()
+                        .filter(|text| !text.is_empty())
+                        .and_then(|text| {
+                            let metrics = measure_text.as_mut().map(|measure| measure(text))?;
+                            (metrics.width.is_finite()
+                                && metrics.height.is_finite()
+                                && metrics.width >= 0.0
+                                && metrics.height >= 0.0
+                                && metrics.width <= f32::MAX
+                                && metrics.height <= f32::MAX)
+                                .then_some((text, metrics))
+                        });
+
+                let mut glyph_y = anchor_y;
+                let mut text_y = None;
+                match marker.position() {
+                    SeriesMarkerPosition::AboveBar => {
+                        glyph_y = anchor_y - half_base_size - stack_offsets.above;
+                        if let Some((_, metrics)) = measured_text {
+                            text_y =
+                                Some(glyph_y - half_base_size - f64::from(metrics.height) * 0.6);
+                            stack_offsets.above += f64::from(metrics.height) * 1.2;
+                        }
+                        stack_offsets.above += base_size + shape_margin;
+                    }
+                    SeriesMarkerPosition::BelowBar => {
+                        glyph_y = anchor_y + half_base_size + stack_offsets.below;
+                        if let Some((_, metrics)) = measured_text {
+                            text_y = Some(
+                                glyph_y
+                                    + half_base_size
+                                    + shape_margin
+                                    + f64::from(metrics.height) * 0.6,
+                            );
+                            stack_offsets.below += f64::from(metrics.height) * 1.2;
+                        }
+                        stack_offsets.below += base_size + shape_margin;
+                    }
+                    SeriesMarkerPosition::InBar | SeriesMarkerPosition::AtPriceMiddle => {
+                        if let Some((_, metrics)) = measured_text {
+                            text_y = Some(
+                                glyph_y
+                                    + half_base_size
+                                    + shape_margin
+                                    + f64::from(metrics.height) * 0.6,
+                            );
+                        }
+                    }
+                    SeriesMarkerPosition::AtPriceTop => {
+                        glyph_y = anchor_y - half_base_size;
+                        if let Some((_, metrics)) = measured_text {
+                            text_y =
+                                Some(glyph_y - half_base_size - f64::from(metrics.height) * 0.6);
+                        }
+                    }
+                    SeriesMarkerPosition::AtPriceBottom => {
+                        glyph_y = anchor_y + half_base_size;
+                        if let Some((_, metrics)) = measured_text {
+                            text_y = Some(
+                                glyph_y
+                                    + half_base_size
+                                    + shape_margin
+                                    + f64::from(metrics.height) * 0.6,
+                            );
+                        }
+                    }
+                }
+                if !glyph_y.is_finite() || glyph_y.abs() > f32::MAX as f64 {
+                    continue;
+                }
+
+                let text_layout = measured_text.and_then(|(text, metrics)| {
+                    let text_y = text_y?;
+                    let text_x = x - f64::from(metrics.width) / 2.0;
+                    (text_x.is_finite()
+                        && text_y.is_finite()
+                        && text_x.abs() <= f32::MAX as f64
+                        && text_y.abs() <= f32::MAX as f64)
+                        .then(|| SeriesMarkerTextRender {
+                            content: text.to_owned(),
+                            x: text_x as f32,
+                            y: text_y as f32,
+                            width: metrics.width,
+                            height: metrics.height,
+                        })
+                });
 
                 renders.push(SeriesMarkerRender {
                     series_id: source.series_id,
@@ -2701,7 +2942,18 @@ impl ChartScene<'_> {
                     size: marker.size(),
                     price,
                     x: x as f32,
-                    y: y as f32,
+                    y: anchor_y as f32,
+                    glyph_size: base_size as f32,
+                    shape_size: shape_size as f32,
+                    arrow_base_width: matches!(
+                        marker.shape(),
+                        SeriesMarkerShape::ArrowUp | SeriesMarkerShape::ArrowDown
+                    )
+                    .then(|| ceil_odd(base_size / 2.0) as f32)
+                    .filter(|_| base_size > 0.0),
+                    shape_margin: shape_margin as f32,
+                    glyph_y: glyph_y as f32,
+                    text_layout,
                     collection_index,
                 });
             }
@@ -2943,6 +3195,54 @@ mod model_scene_tests {
     use crate::time_point::TimePoint;
 
     #[test]
+    fn marker_glyph_dimensions_match_v5_3_bar_spacing_shape_rules_and_size_bounds() {
+        assert_eq!(marker_shape_height(0.5), Some(10.0));
+        assert_eq!(marker_shape_height(12.0), Some(10.0));
+        assert_eq!(marker_shape_height(13.5), Some(12.0));
+        assert_eq!(marker_shape_height(20.0), Some(18.0));
+        assert_eq!(marker_shape_height(30.0), Some(28.0));
+        assert_eq!(marker_shape_height(50.0), Some(28.0));
+        assert_eq!(marker_shape_height(f64::NAN), None);
+        assert_eq!(marker_shape_margin(0.5), Some(3.0));
+        assert_eq!(marker_shape_margin(20.0), Some(3.0));
+        assert_eq!(marker_shape_margin(30.0), Some(3.0));
+        assert_eq!(marker_shape_margin(f64::INFINITY), None);
+
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::Circle, 22.0),
+            Some(17.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::Square, 22.0),
+            Some(15.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::ArrowUp, 22.0),
+            Some(21.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::ArrowDown, 22.0),
+            Some(21.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::Circle, 18.0),
+            Some(15.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::Square, 18.0),
+            Some(13.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::ArrowUp, 18.0),
+            Some(17.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::ArrowDown, 18.0),
+            Some(17.0)
+        );
+        assert_eq!(marker_glyph_size(SeriesMarkerShape::Circle, 0.0), Some(0.0));
+    }
+    #[test]
     fn series_markers_resolve_owning_points_positions_metadata_and_z_order() {
         use crate::series_markers::{
             SeriesMarker, SeriesMarkerPosition as Position, SeriesMarkerShape as Shape,
@@ -3029,6 +3329,48 @@ mod model_scene_tests {
                 .unwrap()
                 .with_id("missing-from-owner"),
             ))
+            .chain([
+                SeriesMarker::new(
+                    t0.open_time_ms(),
+                    Position::AboveBar,
+                    Shape::Circle,
+                    RenderColor::GREEN,
+                    None,
+                )
+                .unwrap()
+                .with_id("stacked-above")
+                .with_text("Stack"),
+                SeriesMarker::new(
+                    t0.open_time_ms(),
+                    Position::BelowBar,
+                    Shape::Circle,
+                    RenderColor::GREEN,
+                    None,
+                )
+                .unwrap()
+                .with_id("stacked-below")
+                .with_text("Stack"),
+                SeriesMarker::new(
+                    t0.open_time_ms(),
+                    Position::InBar,
+                    Shape::Circle,
+                    RenderColor::GREEN,
+                    None,
+                )
+                .unwrap()
+                .with_id("zero-size")
+                .with_size(0.0)
+                .unwrap(),
+                SeriesMarker::new(
+                    t2.open_time_ms(),
+                    Position::AboveBar,
+                    Shape::Circle,
+                    RenderColor::GREEN,
+                    None,
+                )
+                .unwrap()
+                .with_id("second-time"),
+            ])
             .collect::<Vec<_>>();
         model.set_series_markers(candle_id, candle_markers).unwrap();
         let original_candle_markers = model.series_markers(candle_id).unwrap().clone();
@@ -3137,7 +3479,7 @@ mod model_scene_tests {
         );
         assert_eq!(
             markers.len(),
-            10,
+            14,
             "the timestamp absent from its owning candle series must be skipped"
         );
 
@@ -3145,7 +3487,12 @@ mod model_scene_tests {
             .iter()
             .filter(|marker| marker.z_order == ZOrder::Normal)
             .collect::<Vec<_>>();
-        assert_eq!(normal.len(), 6);
+        assert_eq!(normal.len(), 10);
+        assert!(normal.windows(2).all(|pair| {
+            pair[0].timestamp_ms < pair[1].timestamp_ms
+                || (pair[0].timestamp_ms == pair[1].timestamp_ms
+                    && pair[0].collection_index <= pair[1].collection_index)
+        }));
         for (render, (position, shape, _, expected_price)) in normal.iter().zip(positions) {
             assert_eq!(render.position, position);
             assert_eq!(render.shape, shape);
@@ -3160,9 +3507,112 @@ mod model_scene_tests {
                 Some(format!("marker {}", render.collection_index).as_str())
             );
             assert_eq!(render.size, 1.25);
+            assert_eq!(render.glyph_size, 22.5);
+            assert_eq!(render.shape_margin, 3.0);
+            assert_eq!(
+                render.arrow_base_width,
+                matches!(render.shape, Shape::ArrowUp | Shape::ArrowDown).then_some(11.0)
+            );
             assert_eq!(render.color, RenderColor::GREEN);
             assert!(render.x.is_finite() && render.y.is_finite());
         }
+
+        let measured = scene.build_series_marker_layer_with_text_metrics(&layout, |text| {
+            SeriesMarkerTextMetrics {
+                width: text.chars().count() as f32 * 8.0,
+                height: 10.0,
+            }
+        });
+        let measured_normal = measured
+            .iter()
+            .filter(|marker| marker.z_order == ZOrder::Normal)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            measured_normal
+                .iter()
+                .map(|marker| marker.shape_size)
+                .collect::<Vec<_>>(),
+            vec![17.0, 15.0, 23.0, 23.0, 17.0, 15.0, 15.0, 15.0, 0.0, 15.0]
+        );
+        assert_eq!(measured_normal[0].glyph_size, 22.5);
+        assert_eq!(measured_normal[6].glyph_size, 18.0);
+        assert_eq!(measured_normal[8].glyph_size, 0.0);
+        assert_eq!(measured_normal[8].shape_size, 0.0);
+        assert_eq!(measured_normal[8].arrow_base_width, None);
+        assert!(
+            measured_normal
+                .iter()
+                .all(|marker| marker.shape_margin == 3.0)
+        );
+        let above = measured_normal[0];
+        assert!((above.glyph_y - (above.y - 14.25)).abs() < 0.001);
+        let below = measured_normal[1];
+        assert!((below.glyph_y - (below.y + 14.25)).abs() < 0.001);
+        assert_eq!(measured_normal[2].glyph_y, measured_normal[2].y);
+        assert!((measured_normal[3].glyph_y - (measured_normal[3].y - 11.25)).abs() < 0.001);
+        assert!((measured_normal[4].glyph_y - (measured_normal[4].y + 11.25)).abs() < 0.001);
+        assert_eq!(measured_normal[5].glyph_y, measured_normal[5].y);
+        let stacked_above = measured_normal
+            .iter()
+            .find(|marker| marker.marker_id.as_deref() == Some("stacked-above"))
+            .unwrap();
+        assert!((stacked_above.glyph_y - (stacked_above.y - 49.5)).abs() < 0.001);
+        let stacked_below = measured_normal
+            .iter()
+            .find(|marker| marker.marker_id.as_deref() == Some("stacked-below"))
+            .unwrap();
+        assert!((stacked_below.glyph_y - (stacked_below.y + 49.5)).abs() < 0.001);
+        let second_time = measured_normal
+            .iter()
+            .find(|marker| marker.marker_id.as_deref() == Some("second-time"))
+            .unwrap();
+        assert!((second_time.glyph_y - (second_time.y - 12.0)).abs() < 0.001);
+        let label = above.text_layout.as_ref().unwrap();
+        assert_eq!(label.content, "marker 0");
+        assert_eq!(label.width, 64.0);
+        assert_eq!(label.height, 10.0);
+        assert!((label.x - (above.x - 32.0)).abs() < 0.001);
+        let above_label_offset = f64::from(above.glyph_size) / 2.0 + 6.0;
+        assert!(
+            (f64::from(label.y) - (f64::from(above.glyph_y) - above_label_offset)).abs() < 0.001
+        );
+        for marker in &measured_normal[1..6] {
+            let label = marker.text_layout.as_ref().unwrap();
+            let half_size = f64::from(marker.glyph_size) / 2.0;
+            let expected_y = if matches!(marker.position, SeriesMarkerPosition::AtPriceTop) {
+                f64::from(marker.glyph_y) - half_size - 6.0
+            } else {
+                f64::from(marker.glyph_y) + half_size + f64::from(marker.shape_margin) + 6.0
+            };
+            assert!((f64::from(label.y) - expected_y).abs() < 0.001);
+            assert!((label.x - (marker.x - 32.0)).abs() < 0.001);
+        }
+        let zero_size = measured_normal
+            .iter()
+            .find(|marker| marker.marker_id.as_deref() == Some("zero-size"))
+            .unwrap();
+        assert_eq!(zero_size.size, 0.0);
+        assert_eq!(zero_size.shape_size, 0.0);
+        assert!(zero_size.text_layout.is_none());
+        let invalid_metrics = scene.build_series_marker_layer_with_text_metrics(&layout, |_| {
+            SeriesMarkerTextMetrics {
+                width: f32::NAN,
+                height: 10.0,
+            }
+        });
+        assert!(
+            invalid_metrics
+                .iter()
+                .filter(|marker| marker.text.is_some())
+                .all(|marker| marker.text_layout.is_none())
+        );
+        assert!(
+            scene
+                .build_series_marker_layer(&layout)
+                .iter()
+                .filter(|marker| marker.text.is_some())
+                .all(|marker| marker.text_layout.is_none())
+        );
 
         let above_series = markers
             .iter()
