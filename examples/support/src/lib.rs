@@ -415,6 +415,13 @@ pub async fn run_market_feed(
                         }
                     }
                 }
+                // A snapshot belongs to this WebSocket connection. Detach would let
+                // its late Historical event race with the next connection's snapshot.
+                if let Some(task) = history_task.take() {
+                    task.abort();
+                }
+                // Preserve any stream updates buffered while the aborted snapshot ran.
+                flush_pending_updates(&sender, &mut pending_stream_updates);
                 connected_for = stream_started_at.elapsed();
                 backfill_on_reconnect = true;
             }
