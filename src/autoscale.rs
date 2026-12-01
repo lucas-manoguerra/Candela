@@ -43,6 +43,74 @@ impl From<PriceScaleRangeError> for AutoscaleError {
     }
 }
 
+/// Recalculates every automatically scaled pane/price-scale viewport for a visible range.
+///
+/// Each pane's default left/right scales and each explicit overlay scale are fitted
+/// independently. Viewports in manual mode are left untouched. Empty data ranges also
+/// leave their previous viewport reference unchanged. The return value is the number
+/// of viewports whose automatic reference changed.
+pub fn update_model_auto_ranges(
+    model: &mut ChartModel,
+    visible_range: LogicalRange,
+) -> Result<usize, AutoscaleError> {
+    let mode = model.candlestick_autoscale_mode();
+    let panes = model
+        .panes()
+        .panes()
+        .iter()
+        .map(|pane| pane.id())
+        .collect::<Vec<_>>();
+    let overlay_scales = model
+        .price_scales()
+        .scales()
+        .map(|scale| scale.id())
+        .collect::<Vec<_>>();
+    let mut updated = 0;
+
+    for pane_id in panes {
+        for side in [
+            crate::price_scale::PriceScaleSide::Left,
+            crate::price_scale::PriceScaleSide::Right,
+        ] {
+            let range = calculate_visible_price_range_for_pane_default_scale(
+                model,
+                pane_id,
+                side,
+                visible_range,
+                mode,
+                None,
+            )?;
+            if let AutoscaleResult::Range(range) = range
+                && model
+                    .pane_vertical_viewport_mut(pane_id, side)
+                    .is_some_and(|viewport| viewport.update_auto_range(range.min(), range.max()))
+            {
+                updated += 1;
+            }
+        }
+
+        for scale_id in &overlay_scales {
+            let range = calculate_visible_price_range_for_pane_overlay_scale(
+                model,
+                pane_id,
+                *scale_id,
+                visible_range,
+                mode,
+                None,
+            )?;
+            if let AutoscaleResult::Range(range) = range
+                && model
+                    .pane_overlay_vertical_viewport_mut(pane_id, *scale_id)
+                    .is_some_and(|viewport| viewport.update_auto_range(range.min(), range.max()))
+            {
+                updated += 1;
+            }
+        }
+    }
+
+    Ok(updated)
+}
+
 /// Calculates the price range of all supported series intersecting a logical visible range.
 pub fn calculate_visible_price_range(
     collection: &SeriesCollection,
@@ -348,6 +416,67 @@ mod tests {
             Ok(AutoscaleResult::Range(
                 PriceScaleRange::new(90.0, 130.0).unwrap()
             ))
+        );
+    }
+
+    #[test]
+    fn model_auto_range_updates_each_pane_and_preserves_manual_viewports() {
+        use crate::pane::PaneId;
+        use crate::price_scale::{PriceScale, PriceScaleId, PriceScaleSide};
+
+        let primary_id = SeriesId::new(9_411);
+        let secondary_id = SeriesId::new(9_412);
+        let overlay_id = PriceScaleId::new(9_413);
+        let secondary_pane = PaneId::new(9_414);
+        let mut primary = CandlestickSeries::new(primary_id);
+        primary
+            .replace_all([candle(0, 10.0, 12.0, 8.0, 10.0)])
+            .unwrap();
+        let mut secondary = CandlestickSeries::new(secondary_id);
+        secondary
+            .replace_all([candle(0, 100.0, 120.0, 80.0, 100.0)])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(primary).unwrap();
+        model.add_series(secondary).unwrap();
+        model.add_pane(secondary_pane, 1.0).unwrap();
+        model
+            .assign_series_to_pane(secondary_id, secondary_pane)
+            .unwrap();
+        model.add_price_scale(PriceScale::new(overlay_id)).unwrap();
+        model
+            .assign_series_to_scale(secondary_id, overlay_id)
+            .unwrap();
+        let visible = LogicalRange::new(0.0, 0.0).unwrap();
+
+        assert_eq!(update_model_auto_ranges(&mut model, visible), Ok(2));
+        assert_eq!(
+            model
+                .pane_vertical_viewport(PaneId::PRIMARY, PriceScaleSide::Right)
+                .unwrap()
+                .reference(),
+            (4.0, 10.0)
+        );
+        assert_eq!(
+            model
+                .pane_overlay_vertical_viewport(secondary_pane, overlay_id)
+                .unwrap()
+                .reference(),
+            (40.0, 100.0)
+        );
+
+        let primary_viewport = model
+            .pane_vertical_viewport_mut(PaneId::PRIMARY, PriceScaleSide::Right)
+            .unwrap();
+        assert!(primary_viewport.set_reference(7.0, 8.0));
+        primary_viewport.set_auto_scale(false);
+        assert_eq!(update_model_auto_ranges(&mut model, visible), Ok(0));
+        assert_eq!(
+            model
+                .pane_vertical_viewport(PaneId::PRIMARY, PriceScaleSide::Right)
+                .unwrap()
+                .reference(),
+            (7.0, 8.0)
         );
     }
 
