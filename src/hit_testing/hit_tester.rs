@@ -4,6 +4,7 @@ use super::r#trait::HitTestable;
 use super::{HitKind, HitResult, HitSeriesId};
 use super::{HitTestContext, PaneHitTestContext, PaneHitTestObject};
 use crate::coordinates::{DataPoint, ScreenPoint};
+use crate::layout::Rect;
 use crate::rendering::CandleRender;
 
 #[derive(Debug, Clone)]
@@ -219,6 +220,7 @@ impl CandleRenderHitTest {
         screen_x: f64,
         screen_y: f64,
         cursor_data: DataPoint,
+        clip_rect: Rect,
     ) -> Option<HitResult> {
         if !screen_x.is_finite() || !screen_y.is_finite() {
             return None;
@@ -228,6 +230,9 @@ impl CandleRenderHitTest {
         // The renderer draws the wick first and the body second. On an exact distance tie,
         // prefer the body because it is the front-most primitive.
         for rect in [self.wick_rect(), self.body_rect()].into_iter().flatten() {
+            let Some(rect) = rect.intersection(clip_rect) else {
+                continue;
+            };
             let (distance, screen_point) = rect.distance_to(screen_x, screen_y);
             if distance <= self.tolerance
                 && best
@@ -280,12 +285,22 @@ impl CandleRenderHitTest {
 
 impl HitTestable for CandleRenderHitTest {
     fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
-        self.hit_test_at(ctx.screen_x, ctx.screen_y, ctx.cursor_to_data()?)
+        self.hit_test_at(
+            ctx.screen_x,
+            ctx.screen_y,
+            ctx.cursor_to_data()?,
+            ctx.layout.plot,
+        )
     }
 
     fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
         let legacy = ctx.hit_test_context();
-        self.hit_test_at(legacy.screen_x, legacy.screen_y, ctx.cursor_to_data()?)
+        self.hit_test_at(
+            legacy.screen_x,
+            legacy.screen_y,
+            ctx.cursor_to_data()?,
+            ctx.plot_rect(),
+        )
     }
 }
 
@@ -315,6 +330,17 @@ impl HitRect {
             right,
             bottom,
         })
+    }
+
+    fn intersection(self, clip: Rect) -> Option<Self> {
+        let left = self.left.max(clip.left);
+        let top = self.top.max(clip.top);
+        let right = self.right.min(clip.right);
+        let bottom = self.bottom.min(clip.bottom);
+        if right <= left || bottom <= top {
+            return None;
+        }
+        Self::new(left, top, right, bottom)
     }
 
     fn distance_to(self, x: f64, y: f64) -> (f64, ScreenPoint) {
@@ -774,6 +800,60 @@ mod rendered_candle_tests {
         };
         let adapter = CandleRenderHitTest::new(overflowing_body, 1.0).unwrap();
         assert!(adapter.body_rect().is_none());
+    }
+
+    #[test]
+    fn rendered_candle_hit_ignores_primitives_clipped_outside_the_chart_plot() {
+        let viewport = viewport();
+        let layout = layout();
+        let x = layout.plot.left + 0.2;
+        let y = layout.plot.top + layout.plot.height() / 2.0;
+        let context = HitTestContext::new(&viewport, &layout, x, y, 100);
+        let clipped = CandleRender {
+            center_x: (layout.plot.left - 5.0) as f32,
+            open_y: y as f32 - 4.0,
+            high_y: y as f32 - 10.0,
+            low_y: y as f32 + 10.0,
+            close_y: y as f32 + 4.0,
+            ..render()
+        };
+
+        assert!(
+            CandleRenderHitTest::new(clipped, 1.5)
+                .unwrap()
+                .hit_test(&context)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rendered_candle_pane_hit_clips_geometry_to_the_selected_pane() {
+        let pane_id = PaneId::new(72);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(pane_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes(1_920.0, 1_080.0, panes.panes());
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() / 2.0;
+        let y = pane.top + 0.2;
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), vertical);
+        let context = HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let clipped = CandleRender {
+            center_x: x as f32,
+            open_y: pane.top as f32 - 3.0,
+            high_y: pane.top as f32 - 4.0,
+            low_y: pane.top as f32 - 1.0,
+            close_y: pane.top as f32 - 1.0,
+            ..render()
+        };
+
+        assert!(
+            CandleRenderHitTest::new(clipped, 1.5)
+                .unwrap()
+                .hit_test_in_pane(&context)
+                .is_none()
+        );
     }
 
     #[test]
