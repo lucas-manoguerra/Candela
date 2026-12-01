@@ -1,6 +1,7 @@
 //! Chart plot, axis, volume, and time-axis layout geometry.
 
 use crate::pane::{Pane, PaneId};
+use crate::price_scale::PriceScaleSide;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 /// Axis-aligned rectangle with edges expressed in screen pixels.
@@ -54,6 +55,31 @@ pub struct PaneRect {
     pub index: usize,
     /// Screen-space rectangle allocated to the pane.
     pub rect: Rect,
+}
+
+/// Visible price-axis column identified by a pointer hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PriceAxisHit {
+    pane_id: PaneId,
+    side: PriceScaleSide,
+    axis_index: usize,
+}
+
+impl PriceAxisHit {
+    /// Returns the pane containing the pointer's vertical coordinate.
+    pub fn pane_id(self) -> PaneId {
+        self.pane_id
+    }
+
+    /// Returns whether the hit is on a left or right visible price axis.
+    pub fn side(self) -> PriceScaleSide {
+        self.side
+    }
+
+    /// Returns the zero-based price-axis column index on the selected side.
+    pub fn axis_index(self) -> usize {
+        self.axis_index
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -358,6 +384,56 @@ impl ChartLayout {
                 .additional_panes
                 .last()
                 .is_none_or(|pane| pane.rect.bottom == self.plot.bottom)
+    }
+
+    /// Resolves a pointer position on a visible left or right price-axis column.
+    ///
+    /// The pane is selected from the pointer's Y coordinate. Pane rectangles use half-open
+    /// vertical intervals, so a pointer exactly on a separator belongs to the pane below it;
+    /// the final pane also includes the plot's bottom edge. Axis columns use half-open X
+    /// intervals. Non-finite coordinates, invalid layouts, and points outside a visible axis
+    /// return `None`.
+    pub fn price_axis_hit(&self, x: f64, y: f64) -> Option<PriceAxisHit> {
+        if !self.is_valid() || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let pane_id = self.pane_id_at_y(y)?;
+        for (index, rect) in self.left_price_axes.iter().enumerate() {
+            if x >= rect.left && x < rect.right {
+                return Some(PriceAxisHit {
+                    pane_id,
+                    side: PriceScaleSide::Left,
+                    axis_index: index,
+                });
+            }
+        }
+        for (index, rect) in self.right_price_axes.iter().enumerate() {
+            if x >= rect.left && x < rect.right {
+                return Some(PriceAxisHit {
+                    pane_id,
+                    side: PriceScaleSide::Right,
+                    axis_index: index,
+                });
+            }
+        }
+        None
+    }
+
+    fn pane_id_at_y(&self, y: f64) -> Option<PaneId> {
+        let pane_count = self.additional_panes.len() + 1;
+        for index in 0..pane_count {
+            let (pane_id, rect) = if index == 0 {
+                (PaneId::PRIMARY, self.pane_rect(PaneId::PRIMARY)?)
+            } else {
+                let pane = self.additional_panes.get(index - 1)?;
+                (pane.pane_id, pane.rect)
+            };
+            let is_last = index + 1 == pane_count;
+            if y >= rect.top && (y < rect.bottom || is_last && y <= rect.bottom) {
+                return Some(pane_id);
+            }
+        }
+        None
     }
 
     /// Returns the left-side price-axis rectangle at the requested column index.
@@ -711,5 +787,88 @@ mod tests {
         let layout = ChartLayout::default();
         assert!(!layout.is_valid());
         assert_eq!(layout.plot.width(), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod price_axis_hit_tests {
+    use super::*;
+    use crate::pane::PaneCollection;
+
+    fn make_layout() -> ChartLayout {
+        let mut panes = PaneCollection::new();
+        panes.add_pane(PaneId::new(41), 1.0).unwrap();
+        ChartLayout::compute_with_panes_and_price_axis_counts(1_600.0, 900.0, 2, 3, panes.panes())
+    }
+
+    #[test]
+    fn price_axis_hit_resolves_left_and_right_columns_for_each_pane() {
+        let layout = make_layout();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary_id = PaneId::new(41);
+        let secondary = layout.pane_rect(secondary_id).unwrap();
+        let left_outer = layout.left_price_axis(1).unwrap();
+        let right_outer = layout.right_price_axis(2).unwrap();
+
+        let left_hit = layout
+            .price_axis_hit(
+                left_outer.left + left_outer.width() / 2.0,
+                primary.top + primary.height() / 2.0,
+            )
+            .unwrap();
+        assert_eq!(left_hit.pane_id(), PaneId::PRIMARY);
+        assert_eq!(left_hit.side(), PriceScaleSide::Left);
+        assert_eq!(left_hit.axis_index(), 1);
+
+        let right_hit = layout
+            .price_axis_hit(
+                right_outer.left + right_outer.width() / 2.0,
+                secondary.top + secondary.height() / 2.0,
+            )
+            .unwrap();
+        assert_eq!(right_hit.pane_id(), secondary_id);
+        assert_eq!(right_hit.side(), PriceScaleSide::Right);
+        assert_eq!(right_hit.axis_index(), 2);
+    }
+
+    #[test]
+    fn price_axis_hit_assigns_separator_coordinates_to_the_pane_below() {
+        let layout = make_layout();
+        let secondary_id = PaneId::new(41);
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let right = layout.right_price_axis(0).unwrap();
+
+        let hit = layout
+            .price_axis_hit(right.left + right.width() / 2.0, primary.bottom)
+            .unwrap();
+        assert_eq!(hit.pane_id(), secondary_id);
+    }
+
+    #[test]
+    fn price_axis_hit_rejects_invalid_and_non_axis_coordinates() {
+        let layout = make_layout();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+
+        assert!(layout.price_axis_hit(f64::NAN, primary.top).is_none());
+        assert!(layout.price_axis_hit(10.0, f64::INFINITY).is_none());
+        assert!(
+            layout
+                .price_axis_hit(layout.plot.left + 1.0, primary.top + 1.0)
+                .is_none()
+        );
+        assert!(layout.price_axis_hit(-1.0, primary.top + 1.0).is_none());
+        assert!(
+            layout
+                .price_axis_hit(layout.full.right, primary.top + 1.0)
+                .is_none()
+        );
+        assert!(
+            layout
+                .price_axis_hit(10.0, layout.plot.bottom + 1.0)
+                .is_none()
+        );
+        let mut invalid = layout.clone();
+        invalid.plot.bottom += 1.0;
+        assert!(invalid.price_axis_hit(10.0, primary.top + 1.0).is_none());
     }
 }

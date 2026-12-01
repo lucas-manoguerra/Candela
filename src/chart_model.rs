@@ -3,6 +3,7 @@
 use crate::autoscale::CandlestickAutoscaleMode;
 use crate::histogram::{HistogramPoint, HistogramSeries};
 use crate::horizontal_viewport::HorizontalViewport;
+use crate::layout::PriceAxisHit;
 use crate::pane::{Pane, PaneCollection, PaneCollectionError, PaneId};
 use crate::price_format::PriceFormat;
 use crate::price_scale::{PriceScale, PriceScaleId, PriceScaleSide};
@@ -47,6 +48,37 @@ impl From<PaneCollectionError> for ChartModelError {
 
 /// Series targets for the visible left and right price-axis columns.
 pub type PriceAxisSeriesTargets = (Vec<Option<SeriesId>>, Vec<Option<SeriesId>>);
+
+/// Resolved series target for a visible price-axis column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PriceAxisTarget {
+    pane_id: PaneId,
+    side: PriceScaleSide,
+    axis_index: usize,
+    series_id: SeriesId,
+}
+
+impl PriceAxisTarget {
+    /// Returns the pane owning the selected price axis.
+    pub fn pane_id(self) -> PaneId {
+        self.pane_id
+    }
+
+    /// Returns the visible side of the selected price axis.
+    pub fn side(self) -> PriceScaleSide {
+        self.side
+    }
+
+    /// Returns the zero-based axis column index on the selected side.
+    pub fn axis_index(self) -> usize {
+        self.axis_index
+    }
+
+    /// Returns the series whose assigned scale is represented by this axis.
+    pub fn series_id(self) -> SeriesId {
+        self.series_id
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct PaneVerticalViewports {
@@ -740,6 +772,26 @@ impl ChartModel {
         (left, right)
     }
 
+    /// Returns the lowest-order default-scale series for one pane and visible side.
+    pub(crate) fn default_price_axis_series_for_pane(
+        &self,
+        pane_id: PaneId,
+        side: PriceScaleSide,
+    ) -> Option<SeriesId> {
+        if !self.panes.contains(pane_id) || side == PriceScaleSide::Overlay {
+            return None;
+        }
+        self.series
+            .iter()
+            .filter(|series| {
+                self.pane_for_series(series.id()) == pane_id
+                    && self.price_scales.scale_for_series(series.id()).is_none()
+                    && self.default_scale_side_for_series(series.id()) == side
+            })
+            .min_by_key(|series| self.series.series_order(series.id()).unwrap_or(usize::MAX))
+            .map(|series| series.id())
+    }
+
     /// Returns the series targets for each visible price-axis column in one pane.
     pub fn price_axis_series_targets_for_pane(
         &self,
@@ -750,17 +802,9 @@ impl ChartModel {
         }
         let mut left = Vec::new();
         let mut right = vec![None];
-        let left_default_source = self
-            .series
-            .iter()
-            .filter(|series| {
-                self.pane_for_series(series.id()) == pane_id
-                    && self.price_scales.scale_for_series(series.id()).is_none()
-                    && self.default_scale_side_for_series(series.id()) == PriceScaleSide::Left
-            })
-            .min_by_key(|series| self.series.series_order(series.id()).unwrap_or(usize::MAX))
-            .map(|series| series.id());
-        if let Some(series_id) = left_default_source {
+        if let Some(series_id) =
+            self.default_price_axis_series_for_pane(pane_id, PriceScaleSide::Left)
+        {
             left.push(Some(series_id));
         }
         for scale in self.price_scales.scales() {
@@ -779,6 +823,37 @@ impl ChartModel {
             }
         }
         Some((left, right))
+    }
+
+    /// Resolves a visible price-axis column hit to the series that owns its scale.
+    ///
+    /// The default axis source follows the same lowest-series-order rule used by scene
+    /// composition. Explicit left/right scale columns resolve to a series assigned to that
+    /// scale. Overlay scales have no visible axis column and are never returned.
+    pub fn resolve_price_axis_target(&self, hit: PriceAxisHit) -> Option<PriceAxisTarget> {
+        let pane_id = hit.pane_id();
+        let side = hit.side();
+        if !self.panes.contains(pane_id) || side == PriceScaleSide::Overlay {
+            return None;
+        }
+        let (left_targets, right_targets) = self.price_axis_series_targets_for_pane(pane_id)?;
+        let targets = match side {
+            PriceScaleSide::Left => &left_targets,
+            PriceScaleSide::Right => &right_targets,
+            PriceScaleSide::Overlay => return None,
+        };
+        let target = *targets.get(hit.axis_index())?;
+        let series_id = match target {
+            Some(series_id) => series_id,
+            None => self.default_price_axis_series_for_pane(pane_id, side)?,
+        };
+        self.series.series(series_id)?;
+        Some(PriceAxisTarget {
+            pane_id,
+            side,
+            axis_index: hit.axis_index(),
+            series_id,
+        })
     }
 
     /// Returns the maximum number of left and right axis columns required by any pane.
@@ -1954,5 +2029,217 @@ mod tests {
             model.price_scales().scale_for_series(series_id),
             Some(scale_id)
         );
+    }
+}
+
+#[cfg(test)]
+mod price_axis_target_tests {
+    use super::*;
+    use crate::layout::ChartLayout;
+    use crate::price_scale::PriceScale;
+
+    fn add_series(model: &mut ChartModel, id: u64) -> SeriesId {
+        let series_id = SeriesId::new(id);
+        model.add_series(CandlestickSeries::new(series_id)).unwrap();
+        series_id
+    }
+
+    fn add_scale(model: &mut ChartModel, id: u64, side: PriceScaleSide) {
+        let mut scale = PriceScale::new(PriceScaleId::new(id));
+        scale.set_side(side);
+        model.add_price_scale(scale).unwrap();
+    }
+
+    #[test]
+    fn price_axis_hits_resolve_default_and_explicit_targets_per_pane() {
+        let secondary_id = PaneId::new(41);
+        let mut model = ChartModel::new();
+        model.add_pane(secondary_id, 1.0).unwrap();
+
+        let primary_right = add_series(&mut model, 1001);
+        let primary_left = add_series(&mut model, 1002);
+        let primary_explicit_right = add_series(&mut model, 1003);
+        let primary_right_front = add_series(&mut model, 1004);
+        let primary_explicit_left = add_series(&mut model, 1005);
+        assert!(model.set_series_z_order(primary_right_front, 0));
+
+        let secondary_right = add_series(&mut model, 2001);
+        let secondary_left = add_series(&mut model, 2002);
+        let secondary_explicit_right = add_series(&mut model, 2003);
+        let secondary_overlay = add_series(&mut model, 2004);
+        let secondary_explicit_left = add_series(&mut model, 2005);
+        for series_id in [
+            secondary_right,
+            secondary_left,
+            secondary_explicit_right,
+            secondary_overlay,
+            secondary_explicit_left,
+        ] {
+            model
+                .assign_series_to_pane(series_id, secondary_id)
+                .unwrap();
+        }
+
+        model
+            .assign_series_to_default_scale(primary_left, PriceScaleSide::Left)
+            .unwrap();
+        model
+            .assign_series_to_default_scale(secondary_left, PriceScaleSide::Left)
+            .unwrap();
+
+        add_scale(&mut model, 7001, PriceScaleSide::Right);
+        model
+            .assign_series_to_scale(primary_explicit_right, PriceScaleId::new(7001))
+            .unwrap();
+        add_scale(&mut model, 7002, PriceScaleSide::Left);
+        model
+            .assign_series_to_scale(primary_explicit_left, PriceScaleId::new(7002))
+            .unwrap();
+        add_scale(&mut model, 7003, PriceScaleSide::Right);
+        model
+            .assign_series_to_scale(secondary_explicit_right, PriceScaleId::new(7003))
+            .unwrap();
+        add_scale(&mut model, 7004, PriceScaleSide::Left);
+        model
+            .assign_series_to_scale(secondary_explicit_left, PriceScaleId::new(7004))
+            .unwrap();
+        add_scale(&mut model, 7005, PriceScaleSide::Overlay);
+        model
+            .assign_series_to_scale(secondary_overlay, PriceScaleId::new(7005))
+            .unwrap();
+
+        let (left_count, right_count) = model.price_axis_counts_for_panes();
+        assert_eq!((left_count, right_count), (2, 2));
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            1_600.0,
+            900.0,
+            left_count,
+            right_count,
+            model.panes().panes(),
+        );
+        assert!(layout.is_valid());
+
+        let primary_rect = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary_rect = layout.pane_rect(secondary_id).unwrap();
+        let left_default = layout.left_price_axis(0).unwrap();
+        let left_explicit = layout.left_price_axis(1).unwrap();
+        let right_default = layout.right_price_axis(0).unwrap();
+        let right_explicit = layout.right_price_axis(1).unwrap();
+
+        let hit_at = |rect: crate::layout::Rect, y: f64| {
+            layout
+                .price_axis_hit(rect.left + rect.width() / 2.0, y)
+                .unwrap()
+        };
+
+        let primary_left_hit = hit_at(left_default, primary_rect.top + 10.0);
+        let primary_left_target = model.resolve_price_axis_target(primary_left_hit).unwrap();
+        assert_eq!(primary_left_target.pane_id(), PaneId::PRIMARY);
+        assert_eq!(primary_left_target.side(), PriceScaleSide::Left);
+        assert_eq!(primary_left_target.axis_index(), 0);
+        assert_eq!(primary_left_target.series_id(), primary_left);
+
+        let primary_explicit_left_hit = hit_at(left_explicit, primary_rect.top + 10.0);
+        assert_eq!(
+            model
+                .resolve_price_axis_target(primary_explicit_left_hit)
+                .unwrap()
+                .series_id(),
+            primary_explicit_left
+        );
+
+        let primary_right_hit = hit_at(right_default, primary_rect.top + 10.0);
+        let primary_right_target = model.resolve_price_axis_target(primary_right_hit).unwrap();
+        assert_eq!(primary_right_target.series_id(), primary_right_front);
+        assert_ne!(primary_right_target.series_id(), primary_right);
+
+        let primary_explicit_right_hit = hit_at(right_explicit, primary_rect.top + 10.0);
+        assert_eq!(
+            model
+                .resolve_price_axis_target(primary_explicit_right_hit)
+                .unwrap()
+                .series_id(),
+            primary_explicit_right
+        );
+
+        let secondary_left_hit = hit_at(left_default, secondary_rect.top + 10.0);
+        assert_eq!(
+            model
+                .resolve_price_axis_target(secondary_left_hit)
+                .unwrap()
+                .series_id(),
+            secondary_left
+        );
+        let secondary_explicit_left_hit = hit_at(left_explicit, secondary_rect.top + 10.0);
+        assert_eq!(
+            model
+                .resolve_price_axis_target(secondary_explicit_left_hit)
+                .unwrap()
+                .series_id(),
+            secondary_explicit_left
+        );
+
+        let secondary_right_hit = hit_at(right_default, secondary_rect.top + 10.0);
+        assert_eq!(
+            model
+                .resolve_price_axis_target(secondary_right_hit)
+                .unwrap()
+                .series_id(),
+            secondary_right
+        );
+        let secondary_explicit_right_hit = hit_at(right_explicit, secondary_rect.top + 10.0);
+        assert_eq!(
+            model
+                .resolve_price_axis_target(secondary_explicit_right_hit)
+                .unwrap()
+                .series_id(),
+            secondary_explicit_right
+        );
+
+        let (left_targets, right_targets) = model
+            .price_axis_series_targets_for_pane(secondary_id)
+            .unwrap();
+        assert!(
+            !left_targets
+                .iter()
+                .flatten()
+                .any(|id| *id == secondary_overlay)
+        );
+        assert!(
+            !right_targets
+                .iter()
+                .flatten()
+                .any(|id| *id == secondary_overlay)
+        );
+    }
+
+    #[test]
+    fn price_axis_target_returns_none_for_empty_default_axis_and_unknown_pane() {
+        let model = ChartModel::new();
+        let layout = ChartLayout::compute(1_200.0, 800.0);
+        let right = layout.right_price_axis(0).unwrap();
+        let hit = layout
+            .price_axis_hit(right.left + right.width() / 2.0, layout.plot.top + 10.0)
+            .unwrap();
+        assert!(model.resolve_price_axis_target(hit).is_none());
+
+        let unknown_pane_id = PaneId::new(999);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(unknown_pane_id, 1.0).unwrap();
+        let unknown_layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            1_200.0,
+            800.0,
+            0,
+            1,
+            panes.panes(),
+        );
+        let unknown_right = unknown_layout.right_price_axis(0).unwrap();
+        let unknown_hit = unknown_layout
+            .price_axis_hit(
+                unknown_right.left + unknown_right.width() / 2.0,
+                unknown_layout.plot.top + 10.0,
+            )
+            .unwrap();
+        assert!(model.resolve_price_axis_target(unknown_hit).is_none());
     }
 }
