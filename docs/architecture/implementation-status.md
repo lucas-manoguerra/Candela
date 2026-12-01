@@ -1,22 +1,33 @@
 # Implementation status
 
-This document records current implementation boundaries. It is not a promise of complete Lightweight Charts compatibility.
+This document records verified implementation boundaries. It is not a promise of complete Lightweight Charts compatibility.
 
 ## Implemented foundations
 
-- Native chart model and typed candlestick/histogram data.
-- Time points, logical ranges, horizontal viewport, and time-scale primitives.
-- Price formats, price scales, vertical viewports, and autoscaling.
-- Axis tick selection and renderer-neutral layout.
-- Interaction events, hit testing, and model navigation.
-- Renderer-neutral scene, series layers, overlay layers, and geometry.
-- ICU4X locale-aware date/time formatting and runtime formatter callbacks.
-- Independent default left/right scale state and explicit overlay viewport state.
-- Multi-axis layout and per-axis price labels, ticks, and markers in scene composition.
+- Native chart model and typed candlestick and histogram data.
+- UTC timestamps, calendar business days, logical ranges, horizontal viewport, and shared time-scale primitives.
+- Price formats, linear and signed-logarithmic price transforms, vertical viewports, and autoscaling.
+- Default left/right price-scale state and independent explicit overlay viewport state.
+- Autoscale isolation for default and explicit overlay scales.
+- Linear tick selection with minimum-movement-aware spacing and signed logarithmic tick candidates.
+- Renderer-neutral layout, including multi-axis gutter reservation and axis-column hit routing.
+- Interaction events, hit testing, and series-specific scale navigation.
+- Renderer-neutral scene, series layers, overlay layers, and geometry contracts.
+- ICU4X locale-aware date/time formatting and runtime time, price, percentage, and batch formatter callbacks.
 
 ## Remaining parity work
 
-The complete upstream v5.3.0 surface remains larger than the current implementation. Areas requiring further work include full time-scale behavior, pane lifecycle and multiple panes, custom horizontal scale plugins, complete overlay-scale rendering behavior, adaptive logarithmic formula lifecycle, complete crosshair and marker semantics, all series types and options, and renderer-specific parity.
+The complete upstream v5.3.0 surface remains larger than the current implementation. The next major areas are:
+
+- Independent render bundles for every visible price axis. The current scene still composes the primary axis label/tick/marker bundle rather than a complete per-scale render collection.
+- Complete overlay-scale series composition, ensuring every series renderer consumes the viewport and transform of its assigned scale.
+- Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
+- Full time-scale tick generation, label selection, spacing, and behavior at range boundaries.
+- Pane lifecycle and multiple independently laid-out panes.
+- Custom horizontal scale behavior and extension/plugin contracts.
+- Complete crosshair, current-price marker, and hit-testing semantics across all scales.
+- Remaining upstream series types, series options, markers, price lines, and other chart primitives.
+- Renderer adapter behavior, text measurement, and platform presentation contracts.
 
 The authoritative list of gaps should be maintained as individually testable GitHub issues with upstream source references.
 
