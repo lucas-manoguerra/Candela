@@ -1,8 +1,8 @@
 //! Geometric hit testing for chart render objects.
 
-use super::HitTestContext;
 use super::r#trait::HitTestable;
 use super::{HitKind, HitResult, HitSeriesId};
+use super::{HitTestContext, PaneHitTestContext, PaneHitTestObject};
 use crate::coordinates::{DataPoint, ScreenPoint};
 
 #[derive(Debug, Clone)]
@@ -18,36 +18,40 @@ pub fn hit_test_objects<T>(objects: &[T], ctx: &HitTestContext<'_>) -> Option<Hi
 where
     T: HitTestable,
 {
-    if objects.is_empty() || !ctx.is_inside_plot() {
+    if !ctx.is_inside_plot() {
         return None;
     }
 
-    let mut best: Option<HitTesterResult> = None;
+    select_best_hit(objects.iter().enumerate().rev(), |object| {
+        object.hit_test(ctx)
+    })
+}
 
-    for (index, object) in objects.iter().enumerate().rev() {
-        if let Some(hit) = object.hit_test(ctx) {
-            let candidate = HitTesterResult {
-                hit,
-                object_index: index,
-            };
-
-            match &best {
-                None => {
-                    best = Some(candidate);
-                }
-                Some(current) => {
-                    if candidate.hit.distance < current.hit.distance
-                        || (candidate.hit.distance - current.hit.distance).abs() < f64::EPSILON
-                            && candidate.object_index > current.object_index
-                    {
-                        best = Some(candidate);
-                    }
-                }
-            }
-        }
+/// Returns the nearest matching object assigned to the selected pane.
+///
+/// Objects are considered only when their owning pane matches the pane-scoped context. This
+/// prevents an adjacent pane's object from being selected by a tolerance that crosses a pane
+/// boundary. Existing [`HitTestable`] implementations remain compatible; implementations that
+/// need pane-local data coordinates may override [`HitTestable::hit_test_in_pane`].
+pub fn hit_test_objects_in_pane<T>(
+    objects: &[PaneHitTestObject<T>],
+    ctx: &PaneHitTestContext<'_>,
+) -> Option<HitTesterResult>
+where
+    T: HitTestable,
+{
+    if !ctx.is_inside_plot() {
+        return None;
     }
 
-    best
+    let candidates = objects
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, object)| object.pane_id() == ctx.pane_id())
+        .map(|(index, object)| (index, object.object()));
+
+    select_best_hit(candidates, |object| object.hit_test_in_pane(ctx))
 }
 
 /// Returns every candidate whose hit region intersects the pointer tolerance.
@@ -55,19 +59,78 @@ pub fn hit_test_all<T>(objects: &[T], ctx: &HitTestContext<'_>) -> Vec<(usize, H
 where
     T: HitTestable,
 {
-    let mut hits = Vec::new();
-
-    if objects.is_empty() || !ctx.is_inside_plot() {
-        return hits;
+    if !ctx.is_inside_plot() {
+        return Vec::new();
     }
 
-    for (index, object) in objects.iter().enumerate().rev() {
-        if let Some(hit) = object.hit_test(ctx) {
-            hits.push((index, hit));
+    collect_hits(objects.iter().enumerate().rev(), |object| {
+        object.hit_test(ctx)
+    })
+}
+
+/// Returns every matching object assigned to the selected pane, in front-to-back order.
+pub fn hit_test_all_in_pane<T>(
+    objects: &[PaneHitTestObject<T>],
+    ctx: &PaneHitTestContext<'_>,
+) -> Vec<(usize, HitResult)>
+where
+    T: HitTestable,
+{
+    if !ctx.is_inside_plot() {
+        return Vec::new();
+    }
+
+    let candidates = objects
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, object)| object.pane_id() == ctx.pane_id())
+        .map(|(index, object)| (index, object.object()));
+
+    collect_hits(candidates, |object| object.hit_test_in_pane(ctx))
+}
+
+fn select_best_hit<'a, T, I, F>(objects: I, mut hit_test: F) -> Option<HitTesterResult>
+where
+    I: Iterator<Item = (usize, &'a T)>,
+    F: FnMut(&T) -> Option<HitResult>,
+    T: 'a,
+{
+    let mut best: Option<HitTesterResult> = None;
+
+    for (index, object) in objects {
+        if let Some(hit) = hit_test(object) {
+            let candidate = HitTesterResult {
+                hit,
+                object_index: index,
+            };
+
+            match &best {
+                None => best = Some(candidate),
+                Some(current)
+                    if candidate.hit.distance < current.hit.distance
+                        || (candidate.hit.distance - current.hit.distance).abs() < f64::EPSILON
+                            && candidate.object_index > current.object_index =>
+                {
+                    best = Some(candidate);
+                }
+                Some(_) => {}
+            }
         }
     }
 
-    hits
+    best
+}
+
+fn collect_hits<'a, T, I, F>(objects: I, mut hit_test: F) -> Vec<(usize, HitResult)>
+where
+    I: Iterator<Item = (usize, &'a T)>,
+    F: FnMut(&T) -> Option<HitResult>,
+    T: 'a,
+{
+    objects
+        .filter_map(|(index, object)| hit_test(object).map(|hit| (index, hit)))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -289,5 +352,166 @@ mod tests {
 
         assert_eq!(hits[0].0, 1);
         assert_eq!(hits[1].0, 0);
+    }
+}
+
+#[cfg(test)]
+mod pane_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::pane::{PaneCollection, PaneId};
+    use crate::scene::ChartViewportSnapshot;
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn make_pane_layout() -> ChartLayout {
+        let mut panes = PaneCollection::new();
+        panes.add_pane(PaneId::new(7), 1.0).unwrap();
+        ChartLayout::compute_with_panes(1_920.0, 1_080.0, panes.panes())
+    }
+
+    fn make_viewport() -> ChartViewportSnapshot {
+        let horizontal = HorizontalViewport::new();
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(49_950.0, 50_050.0);
+        ChartViewportSnapshot::new(horizontal, vertical)
+    }
+
+    fn candle(index: usize, center_x: f64, center_y: f64, tolerance: f64) -> CandleHitTest {
+        CandleHitTest {
+            index,
+            center_x,
+            y_open: center_y - 2.0,
+            y_close: center_y + 2.0,
+            price: 50_000.0 + index as f64,
+            series_id: HitSeriesId(index as u64 + 1),
+            tolerance,
+        }
+    }
+
+    #[test]
+    fn pane_hit_test_selects_only_objects_owned_by_the_active_pane() {
+        let layout = make_pane_layout();
+        let pane_id = PaneId::new(7);
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() / 2.0;
+        let y = pane.top + pane.height() / 2.0;
+        let viewport = make_viewport();
+        let context = HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let objects = vec![
+            PaneHitTestObject::new(PaneId::PRIMARY, candle(1, x, y, 8.0)),
+            PaneHitTestObject::new(pane_id, candle(2, x, y, 8.0)),
+        ];
+
+        let result = hit_test_objects_in_pane(&objects, &context).unwrap();
+        assert_eq!(result.object_index, 1);
+        assert!(matches!(result.hit.kind, HitKind::Candle { index: 2 }));
+    }
+
+    #[test]
+    fn pane_hit_test_rejects_adjacent_pane_objects_even_when_tolerance_overlaps() {
+        let layout = make_pane_layout();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary_id = PaneId::new(7);
+        let secondary = layout.pane_rect(secondary_id).unwrap();
+        let x = primary.left + primary.width() / 2.0;
+        let y = primary.bottom - 1.0;
+        let viewport = make_viewport();
+        let context =
+            HitTestContext::new_for_pane(&viewport, &layout, PaneId::PRIMARY, x, y, 100).unwrap();
+        let adjacent_object =
+            PaneHitTestObject::new(secondary_id, candle(3, x, secondary.top + 1.0, 12.0));
+
+        assert!(context.is_inside_plot());
+        assert!(hit_test_objects_in_pane(&[adjacent_object], &context).is_none());
+    }
+
+    #[test]
+    fn pane_hit_test_all_preserves_front_to_back_order_and_original_indices() {
+        let layout = make_pane_layout();
+        let pane_id = PaneId::new(7);
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() / 2.0;
+        let y = pane.top + pane.height() / 2.0;
+        let viewport = make_viewport();
+        let context = HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let objects = vec![
+            PaneHitTestObject::new(PaneId::PRIMARY, candle(0, x, y, 8.0)),
+            PaneHitTestObject::new(pane_id, candle(1, x, y, 8.0)),
+            PaneHitTestObject::new(pane_id, candle(2, x, y, 8.0)),
+            PaneHitTestObject::new(PaneId::PRIMARY, candle(3, x, y, 8.0)),
+        ];
+
+        let hits = hit_test_all_in_pane(&objects, &context);
+        assert_eq!(
+            hits.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+    }
+
+    struct PaneCoordinateHit;
+
+    impl HitTestable for PaneCoordinateHit {
+        fn hit_test(&self, _ctx: &HitTestContext) -> Option<HitResult> {
+            None
+        }
+
+        fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+            let data_point = ctx.cursor_to_data()?;
+            let legacy = ctx.hit_test_context();
+            Some(HitResult {
+                kind: HitKind::Series {
+                    series_id: HitSeriesId(99),
+                },
+                screen_point: ScreenPoint {
+                    x: legacy.screen_x,
+                    y: legacy.screen_y,
+                },
+                data_point,
+                distance: 0.0,
+            })
+        }
+    }
+
+    #[test]
+    fn pane_hit_test_allows_custom_objects_to_use_pane_local_coordinates() {
+        let layout = make_pane_layout();
+        let pane_id = PaneId::new(7);
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let viewport = make_viewport();
+        let context = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            pane_id,
+            pane.left + pane.width() / 2.0,
+            pane.top + pane.height() / 2.0,
+            100,
+        )
+        .unwrap();
+        let objects = [PaneHitTestObject::new(pane_id, PaneCoordinateHit)];
+
+        let hit = hit_test_objects_in_pane(&objects, &context).unwrap();
+        assert!((hit.hit.data_point.price - 50_000.0).abs() < 1.0);
+        assert!(hit.hit.data_point.index.is_finite());
+    }
+
+    #[test]
+    fn pane_hit_test_empty_candidates_return_no_hits() {
+        let layout = make_pane_layout();
+        let pane_id = PaneId::new(7);
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let viewport = make_viewport();
+        let context = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            pane_id,
+            pane.left + pane.width() / 2.0,
+            pane.top + pane.height() / 2.0,
+            100,
+        )
+        .unwrap();
+
+        assert!(hit_test_objects_in_pane::<CandleHitTest>(&[], &context).is_none());
+        assert!(hit_test_all_in_pane::<CandleHitTest>(&[], &context).is_empty());
     }
 }

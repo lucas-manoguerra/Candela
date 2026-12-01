@@ -56,6 +56,7 @@ impl<'a> HitTestContext<'a> {
         }
         Some(PaneHitTestContext {
             context: Self::new(viewport, layout, screen_x, screen_y, candle_count),
+            pane_id,
             plot_rect,
         })
     }
@@ -107,10 +108,24 @@ impl<'a> HitTestContext<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct PaneHitTestContext<'a> {
     context: HitTestContext<'a>,
+    pane_id: PaneId,
     plot_rect: Rect,
 }
 
 impl PaneHitTestContext<'_> {
+    /// Returns the pane whose geometry scopes this context.
+    pub fn pane_id(&self) -> PaneId {
+        self.pane_id
+    }
+
+    /// Returns the underlying legacy context for screen-space hit-test implementations.
+    ///
+    /// Pane-aware hit-test implementations should prefer this context's local geometry and
+    /// coordinate conversion methods when resolving data-space positions.
+    pub fn hit_test_context(&self) -> &HitTestContext<'_> {
+        &self.context
+    }
+
     /// Returns whether the pointer lies inside the selected pane's plot rectangle.
     pub fn is_inside_plot(&self) -> bool {
         self.context.is_inside_rect(self.plot_rect)
@@ -416,5 +431,45 @@ mod context_tests {
 
 pub mod hit_tester;
 pub mod r#trait;
-pub use hit_tester::{CandleHitTest, HitTesterResult, hit_test_all, hit_test_objects};
+pub use hit_tester::{
+    CandleHitTest, HitTesterResult, hit_test_all, hit_test_all_in_pane, hit_test_objects,
+    hit_test_objects_in_pane,
+};
 pub use r#trait::HitTestable;
+
+/// Associates a hit-testable object with the pane that owns its screen-space geometry.
+///
+/// Pane-aware hit testing only considers objects assigned to the selected pane. This prevents
+/// hit tolerances from selecting objects belonging to an adjacent pane.
+#[derive(Debug, Clone)]
+pub struct PaneHitTestObject<T> {
+    pane_id: PaneId,
+    object: T,
+}
+
+impl<T> PaneHitTestObject<T> {
+    /// Creates a pane-owned hit-test object.
+    pub fn new(pane_id: PaneId, object: T) -> Self {
+        Self { pane_id, object }
+    }
+
+    /// Returns the pane that owns this object.
+    pub fn pane_id(&self) -> PaneId {
+        self.pane_id
+    }
+
+    /// Returns the wrapped hit-test object.
+    pub fn object(&self) -> &T {
+        &self.object
+    }
+
+    /// Returns the wrapped hit-test object mutably.
+    pub fn object_mut(&mut self) -> &mut T {
+        &mut self.object
+    }
+
+    /// Consumes the wrapper and returns the hit-test object.
+    pub fn into_object(self) -> T {
+        self.object
+    }
+}
