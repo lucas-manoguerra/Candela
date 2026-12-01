@@ -57,6 +57,23 @@ pub struct VolumeBarRender {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Screen-space rectangle geometry for one independently scaled histogram observation.
+pub struct HistogramBarRender {
+    /// Shared logical time-scale index.
+    pub index: usize,
+    /// Horizontal center in screen pixels.
+    pub center_x: f32,
+    /// Top edge in screen pixels.
+    pub top_y: f32,
+    /// Bottom edge in screen pixels.
+    pub bottom_y: f32,
+    /// Rectangle width in screen pixels.
+    pub width: f32,
+    /// Fill color.
+    pub color: RenderColor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 /// One colored vertex in renderer-neutral geometry.
 #[allow(missing_docs)]
 pub struct RenderVertex {
@@ -166,6 +183,34 @@ fn push_volume(vertices: &mut Vec<RenderVertex>, bar: &VolumeBarRender, width: f
     );
 }
 
+/// Builds a flat vertex buffer from independently scaled histogram bars.
+pub fn build_histogram_geometry(bars: &[HistogramBarRender]) -> RenderGeometry {
+    let mut geometry = RenderGeometry {
+        vertices: Vec::with_capacity(bars.len().saturating_mul(6)),
+    };
+    for bar in bars {
+        if !bar.center_x.is_finite()
+            || !bar.top_y.is_finite()
+            || !bar.bottom_y.is_finite()
+            || !bar.width.is_finite()
+            || bar.width <= 0.0
+            || bar.bottom_y <= bar.top_y
+        {
+            continue;
+        }
+        let half_width = bar.width * 0.5;
+        push_rectangle(
+            &mut geometry.vertices,
+            bar.center_x - half_width,
+            bar.top_y,
+            bar.center_x + half_width,
+            bar.bottom_y,
+            bar.color,
+        );
+    }
+    geometry
+}
+
 /// Builds a flat vertex buffer from candlestick and histogram render primitives.
 pub fn build_geometry(candles: &[CandleRender], volume_bars: &[VolumeBarRender]) -> RenderGeometry {
     let mut geometry = RenderGeometry {
@@ -244,6 +289,30 @@ mod tests {
     #[test]
     fn empty_series_produce_empty_geometry() {
         assert!(build_geometry(&[], &[]).vertices.is_empty());
+    }
+
+    #[test]
+    fn independently_scaled_histogram_geometry_uses_explicit_vertical_edges() {
+        let geometry = build_histogram_geometry(&[HistogramBarRender {
+            index: 3,
+            center_x: 20.0,
+            top_y: 30.0,
+            bottom_y: 70.0,
+            width: 8.0,
+            color: RenderColor::GREEN,
+        }]);
+        assert_eq!(geometry.vertices.len(), 6);
+        let min_y = geometry
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position[1])
+            .fold(f32::INFINITY, f32::min);
+        let max_y = geometry
+            .vertices
+            .iter()
+            .map(|vertex| vertex.position[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!((min_y, max_y), (30.0, 70.0));
     }
 
     #[test]

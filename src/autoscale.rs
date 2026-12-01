@@ -218,7 +218,7 @@ fn calculate_range_for_series<'a>(
                     points.partition_point(|point| point.timestamp_ms() <= last_timestamp);
                 for point in &points[first_point..after_last_point] {
                     include_value(&mut bounds, point.value(), point.value());
-                    if let Some(baseline) = histogram_baseline {
+                    if let Some(baseline) = series.baseline().or(histogram_baseline) {
                         include_value(&mut bounds, baseline, baseline);
                     }
                 }
@@ -524,6 +524,29 @@ mod tests {
             Ok(AutoscaleResult::Range(
                 PriceScaleRange::new(-2.0, 8.0).unwrap()
             ))
+        );
+    }
+
+    #[test]
+    fn configured_histogram_baseline_participates_in_autoscale_without_global_override() {
+        let mut series = HistogramSeries::new(SeriesId::new(22));
+        series
+            .replace_all([histogram(0, 4.0), histogram(1, 8.0)])
+            .unwrap();
+        assert!(series.set_baseline(Some(-2.0)));
+        let mut collection = SeriesCollection::new();
+        collection.add_histogram_series(series).unwrap();
+
+        assert_eq!(
+            calculate_visible_price_range(
+                &collection,
+                LogicalRange::new(0.0, 1.0).unwrap(),
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(-2.0, 8.0).unwrap()
+            )),
         );
     }
 

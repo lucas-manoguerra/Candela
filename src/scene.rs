@@ -2,7 +2,7 @@
 
 use crate::axes::{
     PriceAxisConfig, TimeAxisConfig, VolumeAxisConfig, format_price_axis_label, price_axis_ticks,
-    time_axis_ticks, volume_axis_ticks,
+    volume_axis_ticks,
 };
 use crate::chart_model::ChartModel;
 use crate::coordinates::{ScreenPoint, VisibleRange, screen_to_chart_point};
@@ -12,11 +12,14 @@ use crate::icu_localization::IcuDateTimeFormatter;
 use crate::layout::ChartLayout;
 use crate::price_format::PriceFormat;
 use crate::price_scale::PriceScaleType;
-use crate::rendering::{CandleRender, VolumeBarRender};
+use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
 use crate::series::CandlestickPoint;
 use crate::series::SeriesId;
 use crate::series_collection::ChartSeriesRef;
-use crate::series_rendering::{SeriesRenderContext, SeriesRenderStyle, build_series_render_data};
+use crate::series_rendering::{
+    SeriesRenderContext, SeriesRenderStyle, build_candlestick_render_data_at_indices,
+    build_series_render_data,
+};
 use crate::vertical_viewport::VerticalViewport;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -433,6 +436,9 @@ mod tests {
         ChartScene {
             candlestick_points: candles,
             histogram_points: volumes,
+            time_scale_timestamps: None,
+            series_contexts: Vec::new(),
+            histogram_contexts: Vec::new(),
             price_format: PriceFormat::default(),
             price_formatter_source: SeriesId::new(0),
             price_axis_counts: (0, 1),
@@ -924,6 +930,10 @@ mod tests {
 pub struct RenderLayer {
     /// Candle body and wick geometry for visible observations.
     pub candles: Vec<CandleRender>,
+    /// Independent candlestick geometry keyed by series and assigned price scale.
+    pub series: Vec<SeriesRenderLayer>,
+    /// Independent histogram geometry keyed by series and assigned price scale.
+    pub histogram_series: Vec<HistogramRenderLayer>,
     /// Volume bar geometry for visible observations.
     pub volume_bars: Vec<VolumeBarRender>,
     /// Legacy flattened price-axis labels for the primary axis.
@@ -948,6 +958,53 @@ pub struct RenderLayer {
     pub current_price_marker: Option<CurrentPriceMarker>,
     /// Crosshair lines and labels, when present.
     pub crosshair: Option<CrosshairRender>,
+}
+
+#[derive(Debug, Clone)]
+/// Renderer-neutral geometry generated independently for one candlestick series.
+pub struct SeriesRenderLayer {
+    /// Stable source series identifier.
+    pub series_id: SeriesId,
+    /// Explicit overlay scale identifier, or None for a default side scale.
+    pub price_scale_id: Option<crate::price_scale::PriceScaleId>,
+    /// Drawing order in the model's series collection.
+    pub z_order: usize,
+    /// Candlestick primitives positioned in the shared logical time domain.
+    pub candles: Vec<CandleRender>,
+}
+
+#[derive(Debug, Clone)]
+/// Renderer-neutral geometry generated independently for one histogram series.
+pub struct HistogramRenderLayer {
+    /// Stable source series identifier.
+    pub series_id: SeriesId,
+    /// Explicit overlay scale identifier, or none for a default side scale.
+    pub price_scale_id: Option<crate::price_scale::PriceScaleId>,
+    /// Drawing order in the model's series collection.
+    pub z_order: usize,
+    /// Histogram bars positioned in the shared logical time domain.
+    pub bars: Vec<HistogramBarRender>,
+}
+
+#[derive(Debug, Clone)]
+struct HistogramSceneContext<'a> {
+    series_id: SeriesId,
+    price_scale_id: Option<crate::price_scale::PriceScaleId>,
+    z_order: usize,
+    points: &'a [HistogramPoint],
+    logical_indices: Vec<usize>,
+    baseline: f64,
+    viewport: ChartViewportSnapshot,
+}
+
+#[derive(Debug, Clone)]
+struct SeriesSceneContext<'a> {
+    series_id: SeriesId,
+    price_scale_id: Option<crate::price_scale::PriceScaleId>,
+    z_order: usize,
+    points: &'a [CandlestickPoint],
+    logical_indices: Vec<usize>,
+    viewport: ChartViewportSnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1015,6 +1072,9 @@ pub(crate) struct PriceAxisContext {
 pub struct ChartScene<'a> {
     candlestick_points: &'a [CandlestickPoint],
     histogram_points: &'a [HistogramPoint],
+    time_scale_timestamps: Option<&'a [i64]>,
+    series_contexts: Vec<SeriesSceneContext<'a>>,
+    histogram_contexts: Vec<HistogramSceneContext<'a>>,
     price_format: PriceFormat,
     price_formatter_source: SeriesId,
     price_axis_counts: (usize, usize),
@@ -1072,6 +1132,64 @@ impl<'a> ChartScene<'a> {
                 ));
             }
         };
+        let shared_timestamps = model.series().time_scale().timestamps();
+        let series_contexts = model
+            .series()
+            .iter()
+            .filter_map(|series| {
+                let ChartSeriesRef::Candlestick(candles) = series else {
+                    return None;
+                };
+                let logical_indices = candles
+                    .points()
+                    .iter()
+                    .map(|point| shared_timestamps.binary_search(&point.timestamp_ms()).ok())
+                    .collect::<Option<Vec<_>>>()?;
+                Some(SeriesSceneContext {
+                    series_id: candles.id(),
+                    price_scale_id: model.price_scales().scale_for_series(candles.id()),
+                    z_order: model
+                        .series()
+                        .series_order(candles.id())
+                        .unwrap_or(usize::MAX),
+                    points: candles.points(),
+                    logical_indices,
+                    viewport: ChartViewportSnapshot::new(
+                        *model.horizontal_viewport(),
+                        *model.vertical_viewport_for_series(candles.id()),
+                    ),
+                })
+            })
+            .collect::<Vec<_>>();
+        let histogram_contexts = model
+            .series()
+            .iter()
+            .filter_map(|series| {
+                let ChartSeriesRef::Histogram(histogram) = series else {
+                    return None;
+                };
+                let logical_indices = histogram
+                    .points()
+                    .iter()
+                    .map(|point| shared_timestamps.binary_search(&point.timestamp_ms()).ok())
+                    .collect::<Option<Vec<_>>>()?;
+                Some(HistogramSceneContext {
+                    series_id: histogram.id(),
+                    price_scale_id: model.price_scales().scale_for_series(histogram.id()),
+                    z_order: model
+                        .series()
+                        .series_order(histogram.id())
+                        .unwrap_or(usize::MAX),
+                    points: histogram.points(),
+                    logical_indices,
+                    baseline: histogram.baseline().unwrap_or(0.0),
+                    viewport: ChartViewportSnapshot::new(
+                        *model.horizontal_viewport(),
+                        *model.vertical_viewport_for_series(histogram.id()),
+                    ),
+                })
+            })
+            .collect::<Vec<_>>();
         let price_formatter_source = model
             .resolved_price_format_source(candlestick_id)
             .unwrap_or(candlestick_id);
@@ -1157,6 +1275,9 @@ impl<'a> ChartScene<'a> {
         Ok(Self {
             candlestick_points,
             histogram_points,
+            time_scale_timestamps: Some(shared_timestamps),
+            series_contexts,
+            histogram_contexts,
             price_format,
             price_formatter_source,
             price_axis_counts: model.price_axis_counts(),
@@ -1198,6 +1319,9 @@ impl<'a> ChartScene<'a> {
         Self {
             candlestick_points: &[],
             histogram_points: &[],
+            time_scale_timestamps: None,
+            series_contexts: Vec::new(),
+            histogram_contexts: Vec::new(),
             price_format: PriceFormat::default(),
             price_formatter_source: SeriesId::new(0),
             price_axis_counts: (0, 1),
@@ -1258,15 +1382,11 @@ impl ChartScene<'_> {
             inverted: self.viewport.price_scale_inverted(),
             percentage_base: self.viewport.price_scale_percentage_base(),
         });
-        let time_ticks = time_axis_ticks(
-            TimeAxisConfig {
-                left: layout.plot.left,
-                right: layout.plot.right,
-                logical_count: self.candle_count,
-            },
-            &self.viewport,
-            self.candlestick_points,
-        );
+        let time_ticks = self.build_time_axis_ticks(TimeAxisConfig {
+            left: layout.plot.left,
+            right: layout.plot.right,
+            logical_count: self.candle_count,
+        });
         let volume_ticks = volume_axis_ticks(VolumeAxisConfig {
             top: layout.volume_panel.top,
             bottom: layout.volume_panel.bottom,
@@ -1645,6 +1765,21 @@ impl ChartScene<'_> {
         }
     }
 
+    fn build_time_axis_ticks(&self, config: TimeAxisConfig) -> Vec<crate::axes::TimeAxisTick> {
+        let fallback_timestamps;
+        let timestamps = if let Some(timestamps) = self.time_scale_timestamps {
+            timestamps
+        } else {
+            fallback_timestamps = self
+                .candlestick_points
+                .iter()
+                .map(|point| point.timestamp_ms())
+                .collect::<Vec<_>>();
+            &fallback_timestamps
+        };
+        crate::axes::time_axis_ticks(config, &self.viewport, timestamps)
+    }
+
     /// Builds overlay output using the supplied axis and localization configuration.
     pub fn build_configured_overlay_layer(
         &self,
@@ -1662,15 +1797,11 @@ impl ChartScene<'_> {
     ) -> RenderLayer {
         let localization = runtime.localization();
         let mut layer = self.build_overlay_layer_with_chart_localization(layout, localization);
-        let ticks = time_axis_ticks(
-            TimeAxisConfig {
-                left: layout.plot.left,
-                right: layout.plot.right,
-                logical_count: self.candle_count,
-            },
-            &self.viewport,
-            self.candlestick_points,
-        );
+        let ticks = self.build_time_axis_ticks(TimeAxisConfig {
+            left: layout.plot.left,
+            right: layout.plot.right,
+            logical_count: self.candle_count,
+        });
         for (label, tick) in layer.time_axis_labels.iter_mut().zip(ticks.iter()) {
             let mark_type = crate::tick_mark_formatter::tick_mark_type(
                 tick.weight,
@@ -1872,15 +2003,11 @@ impl ChartScene<'_> {
         localization: &crate::localization::ChartLocalization,
     ) -> RenderLayer {
         let mut layer = self.build_overlay_layer(layout);
-        let ticks = time_axis_ticks(
-            TimeAxisConfig {
-                left: layout.plot.left,
-                right: layout.plot.right,
-                logical_count: self.candle_count,
-            },
-            &self.viewport,
-            self.candlestick_points,
-        );
+        let ticks = self.build_time_axis_ticks(TimeAxisConfig {
+            left: layout.plot.left,
+            right: layout.plot.right,
+            logical_count: self.candle_count,
+        });
         for (label, tick) in layer.time_axis_labels.iter_mut().zip(ticks.iter()) {
             if let Some(formatted) = localization.format_axis_tick(tick.timestamp_ms, tick.weight) {
                 label.text = formatted;
@@ -2179,12 +2306,7 @@ impl ChartScene<'_> {
 
     /// Builds renderer-neutral candle and volume geometry for the current scene.
     pub fn build_series_layer(&self, layout: &ChartLayout) -> RenderLayer {
-        if self.candlestick_points.is_empty()
-            || self.histogram_points.len() != self.candlestick_points.len()
-            || !self.price_range.is_finite()
-            || self.price_range <= 0.0
-            || !self.center_price.is_finite()
-        {
+        if !layout.is_valid() {
             return RenderLayer::default();
         }
 
@@ -2192,40 +2314,181 @@ impl ChartScene<'_> {
         let visible = self
             .viewport
             .visible_range(self.candle_count.checked_sub(1), plot_width);
-        if visible.is_empty() {
-            return RenderLayer::default();
-        }
-
         let first_center_x = self.viewport.logical_to_screen(
             visible.first as f64,
             self.candle_count.checked_sub(1),
             plot_width,
         ) + layout.plot.left;
-        let (candles, volume_bars) = build_series_render_data(
-            self.candlestick_points,
-            self.histogram_points,
-            SeriesRenderContext {
-                visible_range: visible,
-                first_center_x,
-                bar_spacing: self.viewport.candle_spacing(),
-                plot_top: layout.plot.top,
-                plot_height: layout.plot_height(),
-                volume_panel_height: layout.volume_panel.height(),
-                volume_panel_bottom: layout.volume_panel.bottom,
-                price_range: self.price_range,
-                center_scale_value: self.center_price,
-                zoom_y: self.viewport.zoom_y(),
-                offset_y: self.viewport.offset_y(),
-                price_scale_type: self.viewport.price_scale_type(),
-                percentage_base: self.viewport.price_scale_percentage_base(),
-                inverted: self.viewport.price_scale_inverted(),
-                max_volume: self.max_volume,
-                style: self.series_style,
-            },
-        );
+
+        let (candles, volume_bars) = if !self.candlestick_points.is_empty()
+            && self.histogram_points.len() == self.candlestick_points.len()
+            && !visible.is_empty()
+            && self.price_range.is_finite()
+            && self.price_range > 0.0
+            && self.center_price.is_finite()
+        {
+            build_series_render_data(
+                self.candlestick_points,
+                self.histogram_points,
+                SeriesRenderContext {
+                    visible_range: visible,
+                    first_center_x,
+                    bar_spacing: self.viewport.candle_spacing(),
+                    plot_top: layout.plot.top,
+                    plot_height: layout.plot_height(),
+                    volume_panel_height: layout.volume_panel.height(),
+                    volume_panel_bottom: layout.volume_panel.bottom,
+                    price_range: self.price_range,
+                    center_scale_value: self.center_price,
+                    zoom_y: self.viewport.zoom_y(),
+                    offset_y: self.viewport.offset_y(),
+                    price_scale_type: self.viewport.price_scale_type(),
+                    percentage_base: self.viewport.price_scale_percentage_base(),
+                    inverted: self.viewport.price_scale_inverted(),
+                    max_volume: self.max_volume,
+                    style: self.series_style,
+                },
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let mut series = self
+            .series_contexts
+            .iter()
+            .map(|source| {
+                let visible = source
+                    .viewport
+                    .visible_range(self.candle_count.checked_sub(1), plot_width);
+                let first_center_x = source.viewport.logical_to_screen(
+                    visible.first as f64,
+                    self.candle_count.checked_sub(1),
+                    plot_width,
+                ) + layout.plot.left;
+                let viewport = source.viewport;
+                let candles = build_candlestick_render_data_at_indices(
+                    source.points,
+                    &source.logical_indices,
+                    SeriesRenderContext {
+                        visible_range: visible,
+                        first_center_x,
+                        bar_spacing: viewport.candle_spacing(),
+                        plot_top: layout.plot.top,
+                        plot_height: layout.plot_height(),
+                        volume_panel_height: 0.0,
+                        volume_panel_bottom: layout.volume_panel.bottom,
+                        price_range: viewport.price_range(),
+                        center_scale_value: viewport.center_price(),
+                        zoom_y: viewport.zoom_y(),
+                        offset_y: viewport.offset_y(),
+                        price_scale_type: viewport.price_scale_type(),
+                        percentage_base: viewport.price_scale_percentage_base(),
+                        inverted: viewport.price_scale_inverted(),
+                        max_volume: 0.0,
+                        style: self.series_style,
+                    },
+                );
+                SeriesRenderLayer {
+                    series_id: source.series_id,
+                    price_scale_id: source.price_scale_id,
+                    z_order: source.z_order,
+                    candles,
+                }
+            })
+            .collect::<Vec<_>>();
+        series.sort_by_key(|layer| layer.z_order);
+
+        let mut histogram_series = self
+            .histogram_contexts
+            .iter()
+            .map(|source| {
+                let viewport = source.viewport;
+                let visible = viewport.visible_range(self.candle_count.checked_sub(1), plot_width);
+                let first_center_x = viewport.logical_to_screen(
+                    visible.first as f64,
+                    self.candle_count.checked_sub(1),
+                    plot_width,
+                ) + layout.plot.left;
+                let style = self.series_style;
+                let valid_bar_style = style.candle_width_ratio.is_finite()
+                    && style.candle_width_ratio > 0.0
+                    && style.min_candle_width.is_finite()
+                    && style.min_candle_width > 0.0
+                    && style.max_candle_width.is_finite()
+                    && style.max_candle_width >= style.min_candle_width;
+                let bars = if !viewport.candle_spacing().is_finite()
+                    || viewport.candle_spacing() <= 0.0
+                    || !valid_bar_style
+                {
+                    Vec::new()
+                } else {
+                    source
+                        .points
+                        .iter()
+                        .zip(source.logical_indices.iter().copied())
+                        .filter_map(|(point, logical_index)| {
+                            if visible.is_empty()
+                                || logical_index < visible.first
+                                || logical_index > visible.last
+                            {
+                                return None;
+                            }
+                            let center_x = first_center_x
+                                + (logical_index - visible.first) as f64
+                                    * viewport.candle_spacing();
+                            let baseline_y = viewport.price_to_coordinate(
+                                source.baseline,
+                                layout.plot.top,
+                                layout.plot.bottom,
+                            )?;
+                            let value_y = viewport.price_to_coordinate(
+                                point.value(),
+                                layout.plot.top,
+                                layout.plot.bottom,
+                            )?;
+                            let top_y = baseline_y.min(value_y).max(layout.plot.top);
+                            let bottom_y = baseline_y.max(value_y).min(layout.plot.bottom);
+                            if !center_x.is_finite()
+                                || !top_y.is_finite()
+                                || !bottom_y.is_finite()
+                                || bottom_y <= top_y
+                            {
+                                return None;
+                            }
+                            Some(HistogramBarRender {
+                                index: logical_index,
+                                center_x: center_x as f32,
+                                top_y: top_y as f32,
+                                bottom_y: bottom_y as f32,
+                                width: (viewport.candle_spacing()
+                                    * self.series_style.candle_width_ratio)
+                                    .clamp(
+                                        self.series_style.min_candle_width,
+                                        self.series_style.max_candle_width,
+                                    ) as f32,
+                                color: if point.value() >= 0.0 {
+                                    self.series_style.bullish_volume_color
+                                } else {
+                                    self.series_style.bearish_volume_color
+                                },
+                            })
+                        })
+                        .collect()
+                };
+                HistogramRenderLayer {
+                    series_id: source.series_id,
+                    price_scale_id: source.price_scale_id,
+                    z_order: source.z_order,
+                    bars,
+                }
+            })
+            .collect::<Vec<_>>();
+        histogram_series.sort_by_key(|layer| layer.z_order);
 
         RenderLayer {
             candles,
+            series,
+            histogram_series,
             volume_bars,
             ..RenderLayer::default()
         }
@@ -2240,6 +2503,331 @@ mod model_scene_tests {
     use crate::series::{CandlestickPoint, CandlestickSeries};
     use crate::time_point::TimePoint;
 
+    #[test]
+    fn scene_renders_independent_histograms_on_assigned_scales_and_shared_time_indices() {
+        use crate::price_scale::{PriceScale, PriceScaleId};
+
+        let candle_id = SeriesId::new(8_001);
+        let paired_histogram_id = SeriesId::new(8_002);
+        let overlay_histogram_id = SeriesId::new(8_003);
+        let overlay_scale_id = PriceScaleId::new(8_004);
+        let times = [
+            TimePoint::new(0, 60_000, 60_000).unwrap(),
+            TimePoint::new(60_000, 120_000, 60_000).unwrap(),
+            TimePoint::new(120_000, 180_000, 60_000).unwrap(),
+        ];
+        let mut candles = CandlestickSeries::new(candle_id);
+        candles
+            .replace_all([
+                CandlestickPoint::new(times[0], 90.0, 110.0, 85.0, 100.0).unwrap(),
+                CandlestickPoint::new(times[1], 100.0, 120.0, 95.0, 110.0).unwrap(),
+                CandlestickPoint::new(times[2], 110.0, 130.0, 105.0, 120.0).unwrap(),
+            ])
+            .unwrap();
+        let mut paired = HistogramSeries::new(paired_histogram_id);
+        paired
+            .replace_all([
+                HistogramPoint::new(times[0], 10.0).unwrap(),
+                HistogramPoint::new(times[1], 20.0).unwrap(),
+                HistogramPoint::new(times[2], 30.0).unwrap(),
+            ])
+            .unwrap();
+        let mut overlay = HistogramSeries::new(overlay_histogram_id);
+        overlay
+            .replace_all([
+                HistogramPoint::new(times[0], 1_100.0).unwrap(),
+                HistogramPoint::new(times[2], 1_300.0).unwrap(),
+            ])
+            .unwrap();
+        assert!(overlay.set_baseline(Some(1_000.0)));
+
+        let mut model = ChartModel::new();
+        model.add_series(candles).unwrap();
+        model.add_histogram_series(paired).unwrap();
+        model.add_histogram_series(overlay).unwrap();
+        model
+            .add_price_scale(PriceScale::new(overlay_scale_id))
+            .unwrap();
+        model
+            .assign_series_to_scale(overlay_histogram_id, overlay_scale_id)
+            .unwrap();
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(candle_id)
+                .update_auto_range(80.0, 140.0)
+        );
+        assert!(
+            model
+                .overlay_vertical_viewport_mut(overlay_scale_id)
+                .unwrap()
+                .update_auto_range(1_000.0, 2_000.0)
+        );
+
+        assert!(
+            model
+                .right_vertical_viewport_mut()
+                .update_auto_range(0.0, 40.0)
+        );
+
+        let scene = ChartScene::from_model(
+            &model,
+            candle_id,
+            paired_histogram_id,
+            ChartSceneConfig {
+                screen_width: 800.0,
+                screen_height: 500.0,
+                ..ChartSceneConfig::default()
+            },
+        )
+        .unwrap();
+        let layout = ChartLayout::compute_with_price_axis_counts(800.0, 500.0, 0, 2);
+        let layer = scene.build_series_layer(&layout);
+        assert_eq!(layer.histogram_series.len(), 2);
+        let paired_layer = layer
+            .histogram_series
+            .iter()
+            .find(|item| item.series_id == paired_histogram_id)
+            .unwrap();
+        let overlay_layer = layer
+            .histogram_series
+            .iter()
+            .find(|item| item.series_id == overlay_histogram_id)
+            .unwrap();
+        assert_eq!(paired_layer.price_scale_id, None);
+        assert_eq!(overlay_layer.price_scale_id, Some(overlay_scale_id));
+        assert_eq!(
+            overlay_layer
+                .bars
+                .iter()
+                .map(|bar| bar.index)
+                .collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert!(
+            overlay_layer
+                .bars
+                .iter()
+                .all(|bar| bar.top_y.is_finite() && bar.bottom_y.is_finite())
+        );
+        assert_ne!(overlay_layer.bars[0].top_y, paired_layer.bars[0].top_y);
+        assert_eq!(overlay_layer.z_order, 2);
+        assert!(overlay_layer.bars[0].bottom_y > overlay_layer.bars[0].top_y);
+        let expected_baseline_y = model
+            .overlay_vertical_viewport(overlay_scale_id)
+            .unwrap()
+            .value_to_coordinate(1_000.0, layout.plot.top, layout.plot.bottom)
+            .unwrap() as f32;
+        assert!((overlay_layer.bars[0].bottom_y - expected_baseline_y).abs() < 0.01);
+    }
+
+    #[test]
+    fn scene_renders_each_candlestick_series_with_its_assigned_viewport() {
+        use crate::price_scale::{PriceScale, PriceScaleId};
+
+        let primary_id = SeriesId::new(1);
+        let secondary_id = SeriesId::new(3);
+        let volume_id = SeriesId::new(2);
+        let scale_id = PriceScaleId::new(77);
+        let first = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let second = TimePoint::new(60_000, 120_000, 60_000).unwrap();
+        let third = TimePoint::new(120_000, 180_000, 60_000).unwrap();
+
+        let primary = [
+            CandlestickPoint::new(first, 100.0, 105.0, 95.0, 102.0).unwrap(),
+            CandlestickPoint::new(second, 102.0, 108.0, 99.0, 105.0).unwrap(),
+            CandlestickPoint::new(third, 105.0, 110.0, 101.0, 108.0).unwrap(),
+        ];
+        let secondary = [
+            CandlestickPoint::new(first, 1_000.0, 1_050.0, 950.0, 1_020.0).unwrap(),
+            CandlestickPoint::new(third, 1_020.0, 1_080.0, 990.0, 1_050.0).unwrap(),
+        ];
+        let volumes = [
+            HistogramPoint::new(first, 400.0).unwrap(),
+            HistogramPoint::new(second, 500.0).unwrap(),
+            HistogramPoint::new(third, 600.0).unwrap(),
+        ];
+
+        let mut primary_series = CandlestickSeries::new(primary_id);
+        primary_series.replace_all(primary).unwrap();
+        let mut secondary_series = CandlestickSeries::new(secondary_id);
+        secondary_series.replace_all(secondary).unwrap();
+        let mut volume_series = HistogramSeries::new(volume_id);
+        volume_series.replace_all(volumes).unwrap();
+
+        let mut model = ChartModel::new();
+        model.add_series(primary_series).unwrap();
+        model.add_series(secondary_series).unwrap();
+        model.add_histogram_series(volume_series).unwrap();
+        model.add_price_scale(PriceScale::new(scale_id)).unwrap();
+        model
+            .assign_series_to_scale(secondary_id, scale_id)
+            .unwrap();
+
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(primary_id)
+                .set_reference(20.0, 100.0)
+        );
+        assert!(
+            model
+                .overlay_vertical_viewport_mut(scale_id)
+                .unwrap()
+                .set_reference(1_000.0, 900.0)
+        );
+
+        let scene = ChartScene::from_model(
+            &model,
+            primary_id,
+            volume_id,
+            ChartSceneConfig {
+                screen_width: 800.0,
+                screen_height: 500.0,
+                ..ChartSceneConfig::default()
+            },
+        )
+        .unwrap();
+        let layout = ChartLayout::compute_with_price_axis_counts(800.0, 500.0, 0, 2);
+        let layer = scene.build_series_layer(&layout);
+
+        assert_eq!(layer.series.len(), 2);
+        let primary_render = layer
+            .series
+            .iter()
+            .find(|item| item.series_id == primary_id)
+            .unwrap();
+        let secondary_render = layer
+            .series
+            .iter()
+            .find(|item| item.series_id == secondary_id)
+            .unwrap();
+        assert_eq!(primary_render.price_scale_id, None);
+        assert_eq!(secondary_render.price_scale_id, Some(scale_id));
+        assert_eq!(primary_render.z_order, 0);
+        assert_eq!(secondary_render.z_order, 1);
+
+        assert_eq!(
+            secondary_render
+                .candles
+                .iter()
+                .map(|candle| candle.index)
+                .collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert!(secondary_render.candles[0].center_x < secondary_render.candles[1].center_x);
+        assert_ne!(
+            primary_render.candles[0].close_y,
+            secondary_render.candles[0].close_y
+        );
+    }
+
+    #[test]
+    fn assigned_series_rendering_respects_log_percentage_and_inverted_transforms() {
+        use crate::price_scale::{PriceScale, PriceScaleId};
+        let primary_id = SeriesId::new(7_001);
+        let secondary_id = SeriesId::new(7_002);
+        let histogram_id = SeriesId::new(7_003);
+        let scale_id = PriceScaleId::new(7_004);
+        let times = [
+            TimePoint::new(0, 60_000, 60_000).unwrap(),
+            TimePoint::new(60_000, 120_000, 60_000).unwrap(),
+        ];
+        let mut primary = CandlestickSeries::new(primary_id);
+        primary
+            .replace_all([
+                CandlestickPoint::new(times[0], 90.0, 110.0, 85.0, 100.0).unwrap(),
+                CandlestickPoint::new(times[1], 100.0, 130.0, 95.0, 120.0).unwrap(),
+            ])
+            .unwrap();
+        let mut secondary = CandlestickSeries::new(secondary_id);
+        secondary
+            .replace_all([
+                CandlestickPoint::new(times[0], 900.0, 1_100.0, 850.0, 1_000.0).unwrap(),
+                CandlestickPoint::new(times[1], 1_000.0, 1_300.0, 950.0, 1_200.0).unwrap(),
+            ])
+            .unwrap();
+        let mut histogram = HistogramSeries::new(histogram_id);
+        histogram
+            .replace_all([
+                HistogramPoint::new(times[0], 400.0).unwrap(),
+                HistogramPoint::new(times[1], 500.0).unwrap(),
+            ])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(primary).unwrap();
+        model.add_series(secondary).unwrap();
+        model.add_histogram_series(histogram).unwrap();
+        model.add_price_scale(PriceScale::new(scale_id)).unwrap();
+        model
+            .assign_series_to_scale(secondary_id, scale_id)
+            .unwrap();
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(primary_id)
+                .update_auto_range(80.0, 140.0)
+        );
+        let viewport = model.overlay_vertical_viewport_mut(scale_id).unwrap();
+        viewport.set_percentage_base(1_000.0).unwrap();
+        viewport.set_scale_type(PriceScaleType::Percentage).unwrap();
+        assert!(viewport.update_auto_range(800.0, 1_400.0));
+        let config = ChartSceneConfig {
+            screen_width: 800.0,
+            screen_height: 500.0,
+            ..ChartSceneConfig::default()
+        };
+        let layout = ChartLayout::compute_with_price_axis_counts(800.0, 500.0, 0, 2);
+        let scene =
+            ChartScene::from_model(&model, primary_id, histogram_id, config.clone()).unwrap();
+        let percentage_layer = scene.build_series_layer(&layout);
+        let percentage_secondary = percentage_layer
+            .series
+            .iter()
+            .find(|layer| layer.series_id == secondary_id)
+            .unwrap();
+        assert_eq!(percentage_secondary.candles.len(), 2);
+        assert!(
+            percentage_secondary
+                .candles
+                .iter()
+                .all(|candle| candle.close_y.is_finite())
+        );
+        model
+            .overlay_vertical_viewport_mut(scale_id)
+            .unwrap()
+            .set_inverted(true);
+        let inverted_scene =
+            ChartScene::from_model(&model, primary_id, histogram_id, config.clone()).unwrap();
+        let inverted_layer = inverted_scene.build_series_layer(&layout);
+        let inverted_secondary = inverted_layer
+            .series
+            .iter()
+            .find(|layer| layer.series_id == secondary_id)
+            .unwrap();
+        assert!(inverted_secondary.candles[1].close_y > inverted_secondary.candles[0].close_y);
+        let viewport = model.overlay_vertical_viewport_mut(scale_id).unwrap();
+        viewport.set_inverted(false);
+        viewport
+            .set_scale_type(PriceScaleType::Logarithmic)
+            .unwrap();
+        assert!(viewport.update_auto_range(800.0, 1_400.0));
+        let logarithmic_scene =
+            ChartScene::from_model(&model, primary_id, histogram_id, config).unwrap();
+        let logarithmic_layer = logarithmic_scene.build_series_layer(&layout);
+        let logarithmic_secondary = logarithmic_layer
+            .series
+            .iter()
+            .find(|layer| layer.series_id == secondary_id)
+            .unwrap();
+        assert!(
+            logarithmic_secondary
+                .candles
+                .iter()
+                .all(|candle| candle.close_y.is_finite())
+        );
+        assert_ne!(
+            logarithmic_secondary.candles[0].close_y,
+            percentage_secondary.candles[0].close_y
+        );
+    }
     #[test]
     fn scene_is_composed_from_native_model_series() {
         let candle_id = SeriesId::new(1);
@@ -2284,6 +2872,80 @@ mod model_scene_tests {
         assert_eq!(primary_axis.last_price, Some(11.0));
         assert_eq!(primary_axis.viewport.zoom_y(), scene.viewport.zoom_y());
         assert_eq!(scene.viewport.candle_spacing(), 14.0);
+    }
+
+    #[test]
+    fn time_axis_ticks_use_shared_timestamps_missing_from_the_primary_series() {
+        const DAY_MS: i64 = 86_400_000;
+        let candle_id = SeriesId::new(901);
+        let histogram_id = SeriesId::new(902);
+        let first = 1_704_067_200_000_i64;
+        let candle_points = [
+            CandlestickPoint::new(
+                TimePoint::new(first, first + DAY_MS, DAY_MS).unwrap(),
+                100.0,
+                105.0,
+                95.0,
+                102.0,
+            )
+            .unwrap(),
+            CandlestickPoint::new(
+                TimePoint::new(first + 4 * DAY_MS, first + 5 * DAY_MS, DAY_MS).unwrap(),
+                102.0,
+                108.0,
+                99.0,
+                105.0,
+            )
+            .unwrap(),
+        ];
+        let histogram_points = (1..=3)
+            .map(|day| {
+                HistogramPoint::new(
+                    TimePoint::new(first + day * DAY_MS, first + (day + 1) * DAY_MS, DAY_MS)
+                        .unwrap(),
+                    500.0,
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut candles = CandlestickSeries::new(candle_id);
+        candles.replace_all(candle_points).unwrap();
+        let mut histogram = HistogramSeries::new(histogram_id);
+        histogram.replace_all(histogram_points).unwrap();
+
+        let mut model = ChartModel::new();
+        model.add_series(candles).unwrap();
+        model.add_histogram_series(histogram).unwrap();
+        assert!(model.horizontal_viewport_mut().set_bar_spacing(100.0));
+
+        let scene =
+            ChartScene::from_model(&model, candle_id, histogram_id, ChartSceneConfig::default())
+                .unwrap();
+        assert_eq!(scene.candlestick_points.len(), 2);
+        assert_eq!(scene.candle_count, 5);
+        assert_eq!(
+            scene.time_scale_timestamps,
+            Some(
+                &[
+                    first,
+                    first + DAY_MS,
+                    first + 2 * DAY_MS,
+                    first + 3 * DAY_MS,
+                    first + 4 * DAY_MS
+                ][..]
+            )
+        );
+
+        let ticks = scene.build_time_axis_ticks(TimeAxisConfig {
+            left: 0.0,
+            right: 1_000.0,
+            logical_count: scene.candle_count,
+        });
+        assert!(
+            ticks
+                .iter()
+                .any(|tick| tick.timestamp_ms == first + 2 * DAY_MS)
+        );
     }
 
     #[test]

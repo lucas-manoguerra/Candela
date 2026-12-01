@@ -1,4 +1,4 @@
-# Implementation status
+﻿# Implementation status
 
 This document records verified implementation boundaries. It is not a promise of complete Lightweight Charts compatibility.
 
@@ -10,19 +10,24 @@ This document records verified implementation boundaries. It is not a promise of
 - Default left/right price-scale state and independent explicit overlay viewport state.
 - Autoscale isolation for default and explicit overlay scales.
 - Linear tick selection with minimum-movement-aware spacing and signed logarithmic tick candidates.
+- Calendar-aware, weight-prioritized time-axis tick selection with collision-aware spacing.
+- Time-axis ticks generated from the model-owned shared logical time scale, including timestamps absent from the primary series.
 - Renderer-neutral layout, including multi-axis gutter reservation and axis-column hit routing.
 - Interaction events, hit testing, and series-specific scale navigation.
 - Renderer-neutral scene, series layers, overlay layers, and geometry contracts.
+- Independent candlestick render bundles for every registered candlestick series, keyed by series identity and assigned default or overlay scale.
+- Independent histogram render bundles for every registered histogram series, with per-series scale transforms, shared logical time indices, configurable finite baselines, baseline-aware geometry and autoscale inclusion, and stable drawing order.
+- Per-series candlestick transforms use their assigned vertical viewport and shared logical time indices, preserving sparse-series gaps and model drawing order; linear, logarithmic, percentage, and inverted transforms are covered by scene-level regression tests.
+- Independent label, tick, and current-price render bundles for every visible left/right price-axis column.
 - ICU4X locale-aware date/time formatting and runtime time, price, percentage, and batch formatter callbacks.
 
 ## Remaining parity work
 
 The complete upstream v5.3.0 surface remains larger than the current implementation. The next major areas are:
 
-- Independent render bundles for every visible price axis. The current scene still composes the primary axis label/tick/marker bundle rather than a complete per-scale render collection.
-- Complete overlay-scale series composition, ensuring every series renderer consumes the viewport and transform of its assigned scale.
+- Complete histogram panel semantics, including dedicated volume-panel assignment, autoscale behavior, and renderer integration for independent histogram layers.
 - Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
-- Full time-scale tick generation, label selection, spacing, and behavior at range boundaries.
+- Full time-scale parity: renderer-measured label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
 - Pane lifecycle and multiple independently laid-out panes.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.

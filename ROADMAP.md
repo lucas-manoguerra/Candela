@@ -14,9 +14,10 @@ This roadmap describes project milestones, not guaranteed delivery dates.
 ## Phase 2 — Behavioral parity
 
 - [ ] Track every supported upstream v5.3.0 behavior with an explicit parity issue.
-- [ ] Complete time-scale and tick-mark behavior.
+- [x] Integrate calendar-aware weighted tick selection and collision-aware time-axis spacing.
+- [ ] Complete renderer-measured time-label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
 - [ ] Complete pane lifecycle and multiple-pane composition.
-- [ ] Complete price-scale and overlay behavior.
+- [ ] Complete price-scale and overlay behavior, including independent histogram rendering and remaining series-specific scale semantics.
 - [ ] Complete crosshair, marker, and series option semantics.
 - [ ] Add remaining upstream series types and extension contracts.
 - [ ] Document intentional differences.

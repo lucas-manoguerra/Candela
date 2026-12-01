@@ -2,8 +2,9 @@
 
 use crate::price_scale::PriceScaleType;
 use crate::scene::ChartViewportSnapshot;
-use crate::series::CandlestickPoint;
+use crate::tick_marks::{TickMarkSelectionRequest, TickMarks};
 use crate::time_scale::TimeScale;
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PriceAxisConfig {
@@ -249,72 +250,86 @@ pub fn price_axis_ticks(config: PriceAxisConfig) -> Vec<PriceAxisTick> {
 pub fn time_axis_ticks(
     config: TimeAxisConfig,
     viewport: &ChartViewportSnapshot,
-    points: &[CandlestickPoint],
+    timestamps: &[i64],
 ) -> Vec<TimeAxisTick> {
     let width = config.right - config.left;
-    if !width.is_finite() || width <= 0.0 || config.logical_count == 0 {
-        return Vec::new();
-    }
-    let visible = viewport.visible_range(config.logical_count.checked_sub(1), width);
-    if visible.is_empty() {
+    if !width.is_finite() || width <= 0.0 || timestamps.is_empty() {
         return Vec::new();
     }
 
-    let target_labels = ((width / 118.0).floor() as usize).clamp(2, 9);
-    let span = visible.last.saturating_sub(visible.first).max(1);
-    let bar_step = nice_tick_step(span as f64, target_labels.saturating_sub(1))
-        .round()
-        .clamp(1.0, usize::MAX as f64) as usize;
-    let base_interval = points
-        .iter()
-        .find(|p| p.time().interval_ms() > 0)
-        .map(|p| p.time().interval_ms())
-        .unwrap_or(1);
-    let interval = base_interval
-        .saturating_mul(bar_step.min(i64::MAX as usize) as i64)
-        .max(1);
+    if config.logical_count != timestamps.len() {
+        return Vec::new();
+    }
+    let visible = viewport.visible_range(timestamps.len().checked_sub(1), width);
+    if visible.is_empty() || visible.first >= timestamps.len() {
+        return Vec::new();
+    }
+    let last_visible = visible.last.min(timestamps.len() - 1);
+    if visible.first > last_visible {
+        return Vec::new();
+    }
 
-    let mut ticks = Vec::with_capacity(target_labels + 1);
-    let timestamps: Vec<i64> = points.iter().map(|point| point.timestamp_ms()).collect();
-    let weights = crate::time::fill_tick_mark_weights_milliseconds(&timestamps, visible.first);
-    let mut previous_bucket = None;
+    let weights = crate::time::fill_tick_mark_weights_milliseconds(timestamps, 0);
+    let mut marks = TickMarks::new();
+    marks.set_time_scale_points(timestamps, &weights, 0);
+
+    let spacing = viewport.candle_spacing();
+    let max_label_width = 96.0;
+    let data_indices: HashSet<usize> = (0..timestamps.len()).collect();
+    let selected = marks.build_visible(
+        TickMarkSelectionRequest {
+            spacing,
+            max_label_width,
+            first_visible_index: visible.first,
+            last_visible_index: last_visible,
+            ignore_whitespace_indices: false,
+            indices_with_data_revision: 0,
+        },
+        &data_indices,
+    );
+
+    let mut ticks = Vec::with_capacity(selected.len());
     let mut previous_timestamp = None;
-    let mut last_coordinate: Option<f64> = None;
-    for (index, point) in points.iter().enumerate() {
-        if index > visible.last {
-            break;
-        }
-        let timestamp = point.timestamp_ms();
-        let bucket = timestamp.div_euclid(interval);
-        if index < visible.first {
-            previous_bucket = Some(bucket);
+    for mark in selected {
+        let x = viewport.logical_to_screen(
+            mark.index as f64,
+            config.logical_count.checked_sub(1),
+            width,
+        ) + config.left;
+        if !x.is_finite() || x < config.left + 4.0 || x > config.right - 4.0 {
             continue;
         }
-        if previous_bucket == Some(bucket) {
-            continue;
-        }
-        previous_bucket = Some(bucket);
-        let x =
-            viewport.logical_to_screen(index as f64, config.logical_count.checked_sub(1), width)
-                + config.left;
-        if x < config.left + 4.0 || x > config.right - 4.0 {
-            continue;
-        }
-        let label = TimeScale::format_time_axis_label(timestamp, interval, previous_timestamp);
-        let min_spacing = (label.chars().count() as f64 * 7.5 + 24.0).max(72.0);
-        if last_coordinate.is_some_and(|last| x - last < min_spacing) {
-            continue;
-        }
+        let interval = tick_interval_milliseconds(mark.weight);
+        let label =
+            TimeScale::format_time_axis_label(mark.timestamp_ms, interval, previous_timestamp);
         ticks.push(TimeAxisTick {
-            timestamp_ms: timestamp,
+            timestamp_ms: mark.timestamp_ms,
             coordinate: x,
             label,
-            weight: weights[index],
+            weight: mark.weight,
         });
-        last_coordinate = Some(x);
-        previous_timestamp = Some(timestamp);
+        previous_timestamp = Some(mark.timestamp_ms);
     }
     ticks
+}
+
+fn tick_interval_milliseconds(weight: crate::time::TickMarkWeight) -> i64 {
+    use crate::time::TickMarkWeight as Weight;
+
+    match weight {
+        Weight::LessThanSecond => 1,
+        Weight::Second => 1_000,
+        Weight::Minute1 => 60_000,
+        Weight::Minute5 => 5 * 60_000,
+        Weight::Minute30 => 30 * 60_000,
+        Weight::Hour1 => 60 * 60_000,
+        Weight::Hour3 => 3 * 60 * 60_000,
+        Weight::Hour6 => 6 * 60 * 60_000,
+        Weight::Hour12 => 12 * 60 * 60_000,
+        Weight::Day => 86_400_000,
+        Weight::Month => 28 * 86_400_000,
+        Weight::Year => 365 * 86_400_000,
+    }
 }
 
 pub fn format_price_tick(value: f64, step: f64, minimum_tick: f64) -> String {
@@ -623,6 +638,84 @@ mod tests {
             })
             .iter()
             .any(|tick| tick.label.ends_with('K'))
+        );
+    }
+
+    fn daily_timestamps(start_ms: i64, count: usize) -> Vec<i64> {
+        const DAY_MS: i64 = 86_400_000;
+        (0..count)
+            .map(|index| start_ms + index as i64 * DAY_MS)
+            .collect()
+    }
+
+    #[test]
+    fn time_axis_ticks_prioritize_calendar_boundaries_and_avoid_label_collisions() {
+        let timestamps = daily_timestamps(1_704_067_200_000, 120);
+        let viewport = ChartViewportSnapshot::new(
+            crate::horizontal_viewport::HorizontalViewport::new(),
+            crate::vertical_viewport::VerticalViewport::new(),
+        );
+        let ticks = time_axis_ticks(
+            TimeAxisConfig {
+                left: 0.0,
+                right: 1_000.0,
+                logical_count: timestamps.len(),
+            },
+            &viewport,
+            &timestamps,
+        );
+
+        assert!(!ticks.is_empty());
+        assert!(
+            ticks
+                .iter()
+                .any(|tick| tick.weight == crate::time::TickMarkWeight::Month)
+        );
+        assert!(ticks.iter().any(|tick| tick.label == "04/2024"));
+        assert!(
+            ticks
+                .windows(2)
+                .all(|pair| pair[1].coordinate - pair[0].coordinate >= 96.0)
+        );
+    }
+
+    #[test]
+    fn time_axis_ticks_use_intraday_granularity_for_intraday_data() {
+        const MINUTE_MS: i64 = 60_000;
+        let timestamps: Vec<i64> = (0..240)
+            .map(|index| 1_704_067_200_000 + index * MINUTE_MS)
+            .collect();
+        let viewport = ChartViewportSnapshot::new(
+            crate::horizontal_viewport::HorizontalViewport::new(),
+            crate::vertical_viewport::VerticalViewport::new(),
+        );
+        let ticks = time_axis_ticks(
+            TimeAxisConfig {
+                left: 0.0,
+                right: 1_000.0,
+                logical_count: timestamps.len(),
+            },
+            &viewport,
+            &timestamps,
+        );
+
+        assert!(!ticks.is_empty());
+        assert!(ticks.iter().all(|tick| {
+            matches!(
+                tick.weight,
+                crate::time::TickMarkWeight::Minute1
+                    | crate::time::TickMarkWeight::Minute5
+                    | crate::time::TickMarkWeight::Minute30
+                    | crate::time::TickMarkWeight::Hour1
+                    | crate::time::TickMarkWeight::Hour3
+                    | crate::time::TickMarkWeight::Hour6
+                    | crate::time::TickMarkWeight::Hour12
+            )
+        }));
+        assert!(
+            ticks
+                .windows(2)
+                .all(|pair| pair[1].coordinate > pair[0].coordinate)
         );
     }
 
