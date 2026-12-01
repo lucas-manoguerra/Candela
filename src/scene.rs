@@ -1326,6 +1326,18 @@ impl<'a> ChartScene<'a> {
             }
         }
 
+        // Match the first active axis context selected by crosshair rendering for each pane.
+        let pane_vertical_viewports = price_axis_contexts
+            .iter()
+            .filter(|context| context.pane_id != PaneId::PRIMARY)
+            .map(|context| {
+                (
+                    context.pane_id,
+                    *context.viewport.vertical_viewport_for_pane(PaneId::PRIMARY),
+                )
+            })
+            .collect::<Vec<_>>();
+
         Ok(Self {
             candlestick_points,
             histogram_points,
@@ -1342,15 +1354,7 @@ impl<'a> ChartScene<'a> {
                 *model.horizontal_viewport(),
                 *model.vertical_viewport_for_series(candlestick_id),
             )
-            .with_pane_vertical_viewports(model.panes().panes().iter().filter_map(|pane| {
-                if pane.id() == PaneId::PRIMARY {
-                    return None;
-                }
-                model
-                    .pane_vertical_viewport(pane.id(), crate::price_scale::PriceScaleSide::Right)
-                    .copied()
-                    .map(|viewport| (pane.id(), viewport))
-            })),
+            .with_pane_vertical_viewports(pane_vertical_viewports),
             price_range: model.vertical_viewport_for_series(candlestick_id).range(),
             center_price: model.vertical_viewport_for_series(candlestick_id).center(),
             price_tick_size: config.price_tick_size,
@@ -2692,7 +2696,9 @@ mod model_scene_tests {
             .unwrap();
         model.add_pane(pane_id, 1.0).unwrap();
         model.assign_series_to_pane(secondary_id, pane_id).unwrap();
-        model.add_price_scale(PriceScale::new(scale_id)).unwrap();
+        let mut secondary_scale = PriceScale::new(scale_id);
+        secondary_scale.set_side(crate::price_scale::PriceScaleSide::Left);
+        model.add_price_scale(secondary_scale).unwrap();
         model
             .assign_series_to_scale(secondary_id, scale_id)
             .unwrap();
@@ -2725,10 +2731,7 @@ mod model_scene_tests {
                 .viewport
                 .vertical_viewport_for_pane(pane_id)
                 .reference(),
-            model
-                .pane_vertical_viewport(pane_id, crate::price_scale::PriceScaleSide::Right)
-                .unwrap()
-                .reference(),
+            model.vertical_viewport_for_series(secondary_id).reference(),
         );
         let (left_count, right_count) = model.price_axis_counts_for_panes();
         let layout = ChartLayout::compute_with_panes_and_price_axis_counts(

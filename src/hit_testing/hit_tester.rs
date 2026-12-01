@@ -3935,6 +3935,57 @@ mod scene_crosshair_line_tests {
         }
     }
     #[test]
+    fn pane_crosshair_time_hits_return_market_prices_for_percentage_and_log_scales() {
+        let (layout, base_viewport, secondary_id) = setup(true);
+        let secondary = layout.pane_rect(secondary_id.unwrap()).unwrap();
+        let render = crosshair(&layout, PaneId::PRIMARY);
+        let x = f64::from(render.x);
+        let layer = RenderLayer {
+            crosshair: Some(render),
+            ..RenderLayer::default()
+        };
+        let candidates = SceneCrosshairLineHitTestCandidates::new(&layer, 1.0).unwrap();
+
+        for (scale_type, percentage_base, min_price, max_price, target_price) in [
+            (
+                crate::price_scale::PriceScaleType::Percentage,
+                Some(100.0),
+                90.0,
+                110.0,
+                110.0,
+            ),
+            (
+                crate::price_scale::PriceScaleType::Logarithmic,
+                None,
+                10.0,
+                100.0,
+                20.0,
+            ),
+        ] {
+            let mut pane_viewport = VerticalViewport::new();
+            if let Some(base) = percentage_base {
+                pane_viewport.set_percentage_base(base).unwrap();
+            }
+            pane_viewport.set_scale_type(scale_type).unwrap();
+            assert!(pane_viewport.update_auto_range(min_price, max_price));
+            let y = secondary.top
+                + pane_viewport
+                    .value_to_coordinate(target_price, 0.0, secondary.height())
+                    .unwrap();
+            let viewport = base_viewport
+                .clone()
+                .with_pane_vertical_viewports([(secondary_id.unwrap(), pane_viewport)]);
+            let ctx = HitTestContext::new(&viewport, &layout, x, y, 100);
+            let hit = hit_test_objects(&candidates.objects, &ctx)
+                .expect("vertical crosshair should hit in the pane-local scale");
+            assert!(
+                (hit.hit.data_point.price - target_price).abs() < target_price.abs() * 1e-9,
+                "expected market price {target_price}, got {} for {scale_type:?}",
+                hit.hit.data_point.price,
+            );
+        }
+    }
+    #[test]
     fn crosshair_line_candidates_reject_invalid_tolerance_and_geometry() {
         let (layout, _, _) = setup(false);
         let mut render = crosshair(&layout, PaneId::PRIMARY);
