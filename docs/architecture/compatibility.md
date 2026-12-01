@@ -1,4 +1,4 @@
-﻿# Compatibility and parity
+# Compatibility and parity
 
 ## Reference
 
@@ -17,6 +17,8 @@ Parity work is tracked through GitHub issues labeled parity and the project road
 ## Known boundaries
 
 The current implementation has a native model, renderer-neutral scene and geometry contracts, multi-axis layout with independent render bundles for each visible axis, independent default and overlay viewport state, scale-specific interaction routing, and calendar-aware weighted time-axis tick selection over the shared logical time scale. Candlestick and histogram series are composed independently through their assigned default or overlay transforms, including sparse shared-time indices. Histogram output carries explicit top/bottom geometry relative to its configurable baseline (zero by default), and configured baselines participate in autoscaling; the legacy paired-volume output remains available for compatibility. Dedicated histogram panel assignment and volume-panel semantics remain incomplete, as do adaptive logarithmic formula lifecycle, full time-scale label measurement and edge behavior, multiple panes, and the full crosshair and marker semantics of the reference library.
+
+The model now owns stable pane identities and series-to-pane assignments, including safe removal and relative height metadata. `ChartLayout::compute_with_panes` allocates ordered pane rectangles by relative height weight and exposes stable pane IDs for additional panes; the primary `plot` remains the bounding rectangle for compatibility. Default left/right viewports and explicit overlay-scale viewports are now isolated per pane, while the primary pane retains its legacy viewport accessors. Candlestick and histogram render layers now carry `pane_id` and their geometry is clipped to the assigned pane rectangle. Autoscale queries can be scoped to a pane and its default or explicit overlay scale. Price-axis targets, labels, ticks, and current-price markers are also generated per pane using its assigned viewport and rectangle; layout reserves the maximum axis-column count required by any pane. Price grid lines and pane separators are clipped to their pane rectangles. The crosshair identifies the pane under the cursor and resolves price values and per-scale labels against that pane?s viewports. Renderer line extents, time-label source selection, and the full pane interaction lifecycle still need further pane-aware integration.
 
 The public library is intentionally renderer-neutral. A complete application renderer is a separate integration concern and is not implied by core model parity.
 

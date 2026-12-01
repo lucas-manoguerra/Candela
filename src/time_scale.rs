@@ -339,6 +339,40 @@ impl TimeScale {
         Some(timestamp as i64)
     }
 
+    /// Resolves a fractional logical index against the shared sorted time domain.
+    ///
+    /// Unlike [`Self::logical_time_timestamp_ms`], this accepts timestamps contributed by
+    /// any series, so sparse secondary series participate in crosshair time labels.
+    pub fn logical_timestamp_from_timestamps(
+        timestamps: &[i64],
+        logical_index: f64,
+    ) -> Option<i64> {
+        if timestamps.is_empty() || !logical_index.is_finite() {
+            return None;
+        }
+        let bounded = logical_index.clamp(0.0, (timestamps.len() - 1) as f64);
+        let left_index = bounded.floor() as usize;
+        let right_index = bounded.ceil() as usize;
+        let start = *timestamps.get(left_index)? as i128;
+        if left_index == right_index {
+            return Some(start as i64);
+        }
+        let end = *timestamps.get(right_index)? as i128;
+        let fraction = bounded - left_index as f64;
+        let timestamp = (start as f64 + (end - start) as f64 * fraction).round();
+        if !timestamp.is_finite() || timestamp < i64::MIN as f64 || timestamp > i64::MAX as f64 {
+            return None;
+        }
+        Some(timestamp as i64)
+    }
+
+    /// Formats a timestamp as a crosshair label without the UTC suffix.
+    pub fn format_timestamp_label(timestamp_ms: i64) -> String {
+        Self::format_time_label(timestamp_ms)
+            .trim_end_matches(" UTC")
+            .to_owned()
+    }
+
     /// Formats the time label associated with a logical data index.
     pub fn format_logical_time_label(points: &[CandlestickPoint], logical_index: f64) -> String {
         Self::logical_time_timestamp_ms(points, logical_index)
@@ -548,6 +582,32 @@ mod tests {
         );
         assert_eq!(
             scale.interpolated_logical_range_to_time_range(f64::NAN, 1.0),
+            None
+        );
+    }
+
+    #[test]
+    fn shared_timestamp_lookup_resolves_sparse_series_and_fractional_positions() {
+        let timestamps = [10_i64, 20, 50, 90];
+        assert_eq!(
+            TimeScale::logical_timestamp_from_timestamps(&timestamps, 2.0),
+            Some(50)
+        );
+        assert_eq!(
+            TimeScale::logical_timestamp_from_timestamps(&timestamps, 1.5),
+            Some(35)
+        );
+        assert_eq!(
+            TimeScale::logical_timestamp_from_timestamps(&timestamps, -1.0),
+            Some(10)
+        );
+        assert_eq!(
+            TimeScale::logical_timestamp_from_timestamps(&timestamps, 8.0),
+            Some(90)
+        );
+        assert_eq!(TimeScale::logical_timestamp_from_timestamps(&[], 0.0), None);
+        assert_eq!(
+            TimeScale::logical_timestamp_from_timestamps(&timestamps, f64::NAN),
             None
         );
     }

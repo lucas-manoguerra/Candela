@@ -10,6 +10,7 @@ use crate::histogram::HistogramPoint;
 use crate::horizontal_viewport::HorizontalViewport;
 use crate::icu_localization::IcuDateTimeFormatter;
 use crate::layout::ChartLayout;
+use crate::pane::PaneId;
 use crate::price_format::PriceFormat;
 use crate::price_scale::PriceScaleType;
 use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
@@ -154,6 +155,8 @@ pub struct PriceAxisLabel {
 pub struct PriceAxisRender {
     /// Series whose values and formatting drive this axis.
     pub series_id: SeriesId,
+    /// Pane whose vertical viewport and rectangle define this axis.
+    pub pane_id: PaneId,
     /// Explicit price scale identifier, or none for a default side scale.
     pub scale_id: Option<crate::price_scale::PriceScaleId>,
     /// Visible side or overlay placement of the price scale.
@@ -323,6 +326,8 @@ pub struct CrosshairPriceLabel {
 #[derive(Debug, Clone)]
 /// Renderer-neutral crosshair lines, coordinate markers, and formatted labels.
 pub struct CrosshairRender {
+    /// Pane containing the crosshair cursor.
+    pub pane_id: PaneId,
     /// Horizontal crosshair coordinate in screen pixels.
     pub x: f32,
     /// Vertical crosshair coordinate in screen pixels.
@@ -335,6 +340,14 @@ pub struct CrosshairRender {
     pub plot_top: f32,
     /// Bottom edge of the plot area.
     pub plot_bottom: f32,
+    /// Top edge of the vertical crosshair segment spanning the pane stack.
+    pub vertical_line_top: f32,
+    /// Bottom edge of the vertical crosshair segment spanning the pane stack.
+    pub vertical_line_bottom: f32,
+    /// Left edge of the horizontal crosshair segment in the active pane.
+    pub horizontal_line_left: f32,
+    /// Right edge of the horizontal crosshair segment in the active pane.
+    pub horizontal_line_right: f32,
     /// Left edge of the primary price badge.
     pub price_marker_left: f32,
     /// Right edge of the primary price badge.
@@ -965,6 +978,8 @@ pub struct RenderLayer {
 pub struct SeriesRenderLayer {
     /// Stable source series identifier.
     pub series_id: SeriesId,
+    /// Pane whose rectangle and vertical viewport were used for this geometry.
+    pub pane_id: PaneId,
     /// Explicit overlay scale identifier, or None for a default side scale.
     pub price_scale_id: Option<crate::price_scale::PriceScaleId>,
     /// Drawing order in the model's series collection.
@@ -978,6 +993,8 @@ pub struct SeriesRenderLayer {
 pub struct HistogramRenderLayer {
     /// Stable source series identifier.
     pub series_id: SeriesId,
+    /// Pane whose rectangle and vertical viewport were used for this geometry.
+    pub pane_id: PaneId,
     /// Explicit overlay scale identifier, or none for a default side scale.
     pub price_scale_id: Option<crate::price_scale::PriceScaleId>,
     /// Drawing order in the model's series collection.
@@ -989,6 +1006,7 @@ pub struct HistogramRenderLayer {
 #[derive(Debug, Clone)]
 struct HistogramSceneContext<'a> {
     series_id: SeriesId,
+    pane_id: PaneId,
     price_scale_id: Option<crate::price_scale::PriceScaleId>,
     z_order: usize,
     points: &'a [HistogramPoint],
@@ -1000,6 +1018,7 @@ struct HistogramSceneContext<'a> {
 #[derive(Debug, Clone)]
 struct SeriesSceneContext<'a> {
     series_id: SeriesId,
+    pane_id: PaneId,
     price_scale_id: Option<crate::price_scale::PriceScaleId>,
     z_order: usize,
     points: &'a [CandlestickPoint],
@@ -1059,6 +1078,7 @@ pub enum ChartSceneModelError {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PriceAxisContext {
     pub axis_index: usize,
+    pub pane_id: PaneId,
     pub series_id: SeriesId,
     pub scale_id: Option<crate::price_scale::PriceScaleId>,
     pub side: crate::price_scale::PriceScaleSide,
@@ -1147,6 +1167,7 @@ impl<'a> ChartScene<'a> {
                     .collect::<Option<Vec<_>>>()?;
                 Some(SeriesSceneContext {
                     series_id: candles.id(),
+                    pane_id: model.pane_for_series(candles.id()),
                     price_scale_id: model.price_scales().scale_for_series(candles.id()),
                     z_order: model
                         .series()
@@ -1168,6 +1189,18 @@ impl<'a> ChartScene<'a> {
                 let ChartSeriesRef::Histogram(histogram) = series else {
                     return None;
                 };
+                let is_paired_volume = histogram.id() == histogram_id
+                    && histogram.points().len() == candlestick_points.len()
+                    && histogram
+                        .points()
+                        .iter()
+                        .zip(candlestick_points)
+                        .all(|(volume, candle)| volume.timestamp_ms() == candle.timestamp_ms());
+                if is_paired_volume {
+                    // The designated paired histogram is rendered in the volume panel below.
+                    // Keep independent histogram series in their assigned price panes only.
+                    return None;
+                }
                 let logical_indices = histogram
                     .points()
                     .iter()
@@ -1175,6 +1208,7 @@ impl<'a> ChartScene<'a> {
                     .collect::<Option<Vec<_>>>()?;
                 Some(HistogramSceneContext {
                     series_id: histogram.id(),
+                    pane_id: model.pane_for_series(histogram.id()),
                     price_scale_id: model.price_scales().scale_for_series(histogram.id()),
                     z_order: model
                         .series()
@@ -1210,34 +1244,38 @@ impl<'a> ChartScene<'a> {
                 .fold(0.0_f64, f64::max)
         });
 
-        let (left_axis_targets, right_axis_targets) = model.price_axis_series_targets();
-        let axis_targets = left_axis_targets
-            .iter()
-            .enumerate()
-            .map(|(axis_index, target)| {
-                (axis_index, target, crate::price_scale::PriceScaleSide::Left)
-            })
-            .chain(
-                right_axis_targets
-                    .iter()
-                    .enumerate()
-                    .map(|(axis_index, target)| {
-                        (
-                            axis_index,
-                            target,
-                            crate::price_scale::PriceScaleSide::Right,
-                        )
-                    }),
-            );
-        let price_axis_contexts = axis_targets
-            .filter_map(|(axis_index, target, side)| {
+        let mut price_axis_contexts = Vec::new();
+        for pane in model.panes().panes() {
+            let pane_id = pane.id();
+            let (left_axis_targets, right_axis_targets) =
+                model.price_axis_series_targets_for_pane(pane_id).unwrap();
+            let axis_targets = left_axis_targets
+                .iter()
+                .enumerate()
+                .map(|(axis_index, target)| {
+                    (axis_index, target, crate::price_scale::PriceScaleSide::Left)
+                })
+                .chain(
+                    right_axis_targets
+                        .iter()
+                        .enumerate()
+                        .map(|(axis_index, target)| {
+                            (
+                                axis_index,
+                                target,
+                                crate::price_scale::PriceScaleSide::Right,
+                            )
+                        }),
+                );
+            for (axis_index, target, side) in axis_targets {
                 let series_id = match target {
                     Some(series_id) => *series_id,
-                    None => model
+                    None => match model
                         .series()
                         .iter()
                         .filter(|series| {
-                            model.price_scales().scale_for_series(series.id()).is_none()
+                            model.pane_for_series(series.id()) == pane_id
+                                && model.price_scales().scale_for_series(series.id()).is_none()
                                 && model.price_axis_side_for_series(series.id()) == side
                         })
                         .min_by_key(|series| {
@@ -1245,10 +1283,14 @@ impl<'a> ChartScene<'a> {
                                 .series()
                                 .series_order(series.id())
                                 .unwrap_or(usize::MAX)
-                        })?
-                        .id(),
+                        }) {
+                        Some(series) => series.id(),
+                        None => continue,
+                    },
                 };
-                let series = model.series().series(series_id)?;
+                let Some(series) = model.series().series(series_id) else {
+                    continue;
+                };
                 let viewport = *model.vertical_viewport_for_series(series_id);
                 let last_price = match series {
                     ChartSeriesRef::Candlestick(series) => {
@@ -1258,8 +1300,9 @@ impl<'a> ChartScene<'a> {
                         series.points().last().map(|point| point.value())
                     }
                 };
-                Some(PriceAxisContext {
+                price_axis_contexts.push(PriceAxisContext {
                     axis_index,
+                    pane_id,
                     series_id,
                     scale_id: model.price_scales().scale_for_series(series_id),
                     side: model.price_axis_side_for_series(series_id),
@@ -1268,9 +1311,9 @@ impl<'a> ChartScene<'a> {
                         .resolved_price_format(series_id)
                         .unwrap_or_else(|| series.price_format()),
                     last_price,
-                })
-            })
-            .collect();
+                });
+            }
+        }
 
         Ok(Self {
             candlestick_points,
@@ -1280,7 +1323,7 @@ impl<'a> ChartScene<'a> {
             histogram_contexts,
             price_format,
             price_formatter_source,
-            price_axis_counts: model.price_axis_counts(),
+            price_axis_counts: model.price_axis_counts_for_panes(),
             price_axis_contexts,
             primary_price_axis_side: model.price_axis_side_for_series(candlestick_id),
             volume_format,
@@ -1361,6 +1404,7 @@ impl ChartScene<'_> {
         }
 
         let left_price_axis_present = !layout.left_price_axes.is_empty();
+        let primary_pane_rect = layout.pane_rect(PaneId::PRIMARY).unwrap_or(layout.plot);
         let primary_axis_on_left =
             self.primary_price_axis_side == crate::price_scale::PriceScaleSide::Left;
         let primary_axis_rect = if primary_axis_on_left {
@@ -1371,8 +1415,8 @@ impl ChartScene<'_> {
                 .unwrap_or(layout.price_axis_right)
         };
         let price_ticks = price_axis_ticks(PriceAxisConfig {
-            top: layout.plot.top,
-            bottom: layout.plot.bottom,
+            top: primary_pane_rect.top,
+            bottom: primary_pane_rect.bottom,
             center_price: self.center_price,
             offset: self.viewport.offset_y(),
             price_range: self.price_range,
@@ -1445,28 +1489,31 @@ impl ChartScene<'_> {
             .collect();
         let price_axis_tick_marks = price_axis_labels
             .iter()
-            .filter(|tick| tick.y >= layout.plot.top as f32 && tick.y <= layout.plot.bottom as f32)
+            .filter(|tick| {
+                tick.y >= primary_pane_rect.top as f32 && tick.y <= primary_pane_rect.bottom as f32
+            })
             .map(|tick| AxisTickMarkRender {
                 start_x: if primary_axis_on_left {
-                    layout.plot.left as f32
+                    primary_pane_rect.left as f32
                 } else {
-                    layout.plot.right as f32
+                    primary_pane_rect.right as f32
                 },
                 start_y: tick.y,
                 end_x: if primary_axis_on_left {
-                    (layout.plot.left - 5.0) as f32
+                    (primary_pane_rect.left - 5.0) as f32
                 } else {
-                    (layout.plot.right + 5.0) as f32
+                    (primary_pane_rect.right + 5.0) as f32
                 },
                 end_y: tick.y,
                 color: RenderColor::rgba(191, 198, 208, 255),
                 width: 1.0,
             })
             .collect();
-        let price_axes = self
+        let price_axes: Vec<PriceAxisRender> = self
             .price_axis_contexts
             .iter()
             .filter_map(|context| {
+                let pane_rect = layout.pane_rect(context.pane_id)?;
                 let axis_index = context.axis_index;
                 let rect = match context.side {
                     crate::price_scale::PriceScaleSide::Left => layout.left_price_axis(axis_index),
@@ -1478,8 +1525,8 @@ impl ChartScene<'_> {
                 let viewport = context.viewport;
                 let scale_type = viewport.price_scale_type();
                 let ticks = price_axis_ticks(PriceAxisConfig {
-                    top: layout.plot.top,
-                    bottom: layout.plot.bottom,
+                    top: pane_rect.top,
+                    bottom: pane_rect.bottom,
                     center_price: viewport.center_price(),
                     offset: viewport.offset_y(),
                     price_range: viewport.price_range(),
@@ -1523,21 +1570,21 @@ impl ChartScene<'_> {
                 let tick_marks = labels
                     .iter()
                     .filter(|tick| {
-                        tick.y >= layout.plot.top as f32 && tick.y <= layout.plot.bottom as f32
+                        tick.y >= pane_rect.top as f32 && tick.y <= pane_rect.bottom as f32
                     })
                     .map(|tick| {
                         let left = context.side == crate::price_scale::PriceScaleSide::Left;
                         AxisTickMarkRender {
                             start_x: if left {
-                                layout.plot.left as f32
+                                pane_rect.left as f32
                             } else {
-                                layout.plot.right as f32
+                                pane_rect.right as f32
                             },
                             start_y: tick.y,
                             end_x: if left {
-                                (layout.plot.left - 5.0) as f32
+                                (pane_rect.left - 5.0) as f32
                             } else {
-                                (layout.plot.right + 5.0) as f32
+                                (pane_rect.right + 5.0) as f32
                             },
                             end_y: tick.y,
                             color: RenderColor::rgba(191, 198, 208, 255),
@@ -1546,9 +1593,8 @@ impl ChartScene<'_> {
                     })
                     .collect();
                 let current_price_marker = context.last_price.and_then(|price| {
-                    let y =
-                        viewport.price_to_coordinate(price, layout.plot.top, layout.plot.bottom)?;
-                    if !y.is_finite() || y < layout.plot.top || y > layout.plot.bottom {
+                    let y = viewport.price_to_coordinate(price, pane_rect.top, pane_rect.bottom)?;
+                    if !y.is_finite() || y < pane_rect.top || y > pane_rect.bottom {
                         return None;
                     }
                     let scale_value = viewport.price_to_scale_value(price)?;
@@ -1561,8 +1607,8 @@ impl ChartScene<'_> {
                     Some(CurrentPriceMarker {
                         price,
                         y: y as f32,
-                        line_start_x: layout.plot.left as f32,
-                        line_end_x: layout.plot.right as f32,
+                        line_start_x: pane_rect.left as f32,
+                        line_end_x: pane_rect.right as f32,
                         axis_marker_left: rect.left as f32 + 1.0,
                         axis_marker_right: rect.right as f32 - 1.0,
                         axis_marker_top: y as f32 - 9.0,
@@ -1595,6 +1641,7 @@ impl ChartScene<'_> {
                 });
                 Some(PriceAxisRender {
                     series_id: context.series_id,
+                    pane_id: context.pane_id,
                     scale_id: context.scale_id,
                     side: context.side,
                     labels,
@@ -1724,13 +1771,39 @@ impl ChartScene<'_> {
                 ));
             }
         }
-        let mut grid_lines = Vec::with_capacity(price_axis_labels.len() + time_axis_labels.len());
-        for tick in &price_axis_labels {
-            if tick.y >= layout.plot.top as f32 && tick.y <= layout.plot.bottom as f32 {
+        for pane in &layout.additional_panes {
+            dividers.push(divider(
+                layout.plot.left,
+                pane.rect.top,
+                layout.plot.right,
+                pane.rect.top,
+            ));
+        }
+        let mut grid_lines = Vec::with_capacity(
+            price_axes
+                .iter()
+                .map(|axis| axis.labels.len())
+                .sum::<usize>()
+                + time_axis_labels.len(),
+        );
+        let mut emitted_price_grid_lines = Vec::new();
+        for axis in &price_axes {
+            let Some(pane_rect) = layout.pane_rect(axis.pane_id) else {
+                continue;
+            };
+            for tick in &axis.labels {
+                if tick.y < pane_rect.top as f32 || tick.y > pane_rect.bottom as f32 {
+                    continue;
+                }
+                let key = (axis.pane_id, tick.y.round() as i32);
+                if emitted_price_grid_lines.contains(&key) {
+                    continue;
+                }
+                emitted_price_grid_lines.push(key);
                 grid_lines.push(GridLineRender {
-                    start_x: layout.plot.left as f32,
+                    start_x: pane_rect.left as f32,
                     start_y: tick.y,
-                    end_x: layout.plot.right as f32,
+                    end_x: pane_rect.right as f32,
                     end_y: tick.y,
                     color: RenderColor::rgba(232, 236, 242, 255),
                     width: 1.0,
@@ -2145,31 +2218,53 @@ impl ChartScene<'_> {
     ) -> Option<CrosshairRender> {
         let screen = self.crosshair_pos?;
         if !layout.plot.is_valid()
-            || self.candlestick_points.is_empty()
+            || (self.candlestick_points.is_empty() && self.time_scale_timestamps.is_none())
             || self.candle_count == 0
-            || !self.price_range.is_finite()
-            || self.price_range <= 0.0
-            || !self.center_price.is_finite()
+            || !screen.x.is_finite()
+            || !screen.y.is_finite()
         {
             return None;
         }
 
-        let point = screen_to_chart_point(screen, layout.plot.left, layout.plot.top);
+        let pane_id = layout
+            .additional_panes
+            .iter()
+            .find(|pane| screen.y >= pane.rect.top && screen.y <= pane.rect.bottom)
+            .map_or(PaneId::PRIMARY, |pane| pane.pane_id);
+        let pane_rect = layout.pane_rect(pane_id)?;
+        if screen.x < pane_rect.left
+            || screen.x > pane_rect.right
+            || screen.y < pane_rect.top
+            || screen.y > pane_rect.bottom
+        {
+            return None;
+        }
+        let pane_axis_context = self
+            .price_axis_contexts
+            .iter()
+            .find(|context| context.pane_id == pane_id);
+        let viewport = pane_axis_context.map_or(self.viewport, |context| context.viewport);
+        if !viewport.price_range().is_finite()
+            || viewport.price_range() <= 0.0
+            || !viewport.center_price().is_finite()
+        {
+            return None;
+        }
+
+        let point = screen_to_chart_point(screen, layout.plot.left, pane_rect.top);
         if !point.x.is_finite()
             || !point.y.is_finite()
             || point.x < 0.0
             || point.x > layout.plot_width()
             || point.y < 0.0
-            || point.y > layout.plot_height()
+            || point.y > pane_rect.height()
         {
             return None;
         }
 
-        let price = self
-            .viewport
-            .price_at_coordinate(point.y, 0.0, layout.plot_height())?;
-        let scale_value = self.viewport.price_to_scale_value(price)?;
-        let logical = self.viewport.screen_to_logical(
+        let price = viewport.price_at_coordinate(point.y, 0.0, pane_rect.height())?;
+        let scale_value = viewport.price_to_scale_value(price)?;
+        let logical = viewport.screen_to_logical(
             point.x,
             self.candle_count.checked_sub(1),
             layout.plot_width(),
@@ -2177,41 +2272,46 @@ impl ChartScene<'_> {
         if !logical.is_finite() {
             return None;
         }
-        let price_label_value = if self.viewport.price_scale_type() == PriceScaleType::Percentage {
+        let scale_type = viewport.price_scale_type();
+        let price_label_value = if scale_type == PriceScaleType::Percentage {
             scale_value
         } else {
             price
         };
-        let price_label = if self.viewport.price_scale_type() == PriceScaleType::Percentage {
+        let price_format =
+            pane_axis_context.map_or(&self.price_format, |context| &context.price_format);
+        let price_label = if scale_type == PriceScaleType::Percentage {
             format_price_axis_label(
                 price_label_value,
                 self.price_tick_size,
                 self.price_tick_size,
-                self.viewport.price_scale_type(),
+                scale_type,
             )
         } else {
-            self.price_format
-                .format(price_label_value)
-                .unwrap_or_else(|| {
-                    format_price_axis_label(
-                        price_label_value,
-                        self.price_tick_size,
-                        self.price_tick_size,
-                        self.viewport.price_scale_type(),
-                    )
-                })
+            price_format.format(price_label_value).unwrap_or_else(|| {
+                format_price_axis_label(
+                    price_label_value,
+                    price_format.resolved_min_move(),
+                    price_format.resolved_min_move(),
+                    scale_type,
+                )
+            })
         };
-        let time_label = crate::time_scale::TimeScale::logical_time_timestamp_ms(
-            self.candlestick_points,
-            logical,
-        )
-        .and_then(formatter)
-        .unwrap_or_else(|| {
-            crate::time_scale::TimeScale::format_logical_time_label(
-                self.candlestick_points,
-                logical,
-            )
-        });
+        let time_timestamp = self
+            .time_scale_timestamps
+            .and_then(|timestamps| {
+                crate::time_scale::TimeScale::logical_timestamp_from_timestamps(timestamps, logical)
+            })
+            .or_else(|| {
+                crate::time_scale::TimeScale::logical_time_timestamp_ms(
+                    self.candlestick_points,
+                    logical,
+                )
+            });
+        let time_label = time_timestamp
+            .and_then(formatter)
+            .or_else(|| time_timestamp.map(crate::time_scale::TimeScale::format_timestamp_label))
+            .unwrap_or_default();
         let time_axis_width = layout.time_axis.right - layout.time_axis.left;
         let time_center = if time_axis_width >= 112.0 {
             screen
@@ -2223,20 +2323,21 @@ impl ChartScene<'_> {
         let price_labels = self
             .price_axis_contexts
             .iter()
+            .filter(|context| context.pane_id == pane_id)
             .filter_map(|context| {
-                let axis_index = context.axis_index;
                 let rect = match context.side {
-                    crate::price_scale::PriceScaleSide::Left => layout.left_price_axis(axis_index),
+                    crate::price_scale::PriceScaleSide::Left => {
+                        layout.left_price_axis(context.axis_index)
+                    }
                     crate::price_scale::PriceScaleSide::Right => {
-                        layout.right_price_axis(axis_index)
+                        layout.right_price_axis(context.axis_index)
                     }
                     crate::price_scale::PriceScaleSide::Overlay => None,
                 }?;
-                let price = context.viewport.price_at_coordinate(
-                    screen.y,
-                    layout.plot.top,
-                    layout.plot.bottom,
-                )?;
+                let price =
+                    context
+                        .viewport
+                        .price_at_coordinate(point.y, 0.0, pane_rect.height())?;
                 let scale_type = context.viewport.price_scale_type();
                 let value = if scale_type == PriceScaleType::Percentage {
                     context
@@ -2276,15 +2377,31 @@ impl ChartScene<'_> {
                 })
             })
             .collect();
+        let price_axis_rect = pane_axis_context
+            .and_then(|context| match context.side {
+                crate::price_scale::PriceScaleSide::Left => {
+                    layout.left_price_axis(context.axis_index)
+                }
+                crate::price_scale::PriceScaleSide::Right => {
+                    layout.right_price_axis(context.axis_index)
+                }
+                crate::price_scale::PriceScaleSide::Overlay => None,
+            })
+            .unwrap_or(layout.price_axis_right);
         Some(CrosshairRender {
+            pane_id,
             x: screen.x as f32,
             y: screen.y as f32,
             plot_left: layout.plot.left as f32,
             plot_right: layout.plot.right as f32,
             plot_top: layout.plot.top as f32,
             plot_bottom: layout.volume_panel.bottom as f32,
-            price_marker_left: layout.price_axis_right.left as f32 + 1.0,
-            price_marker_right: layout.price_axis_right.right as f32 - 1.0,
+            vertical_line_top: layout.plot.top as f32,
+            vertical_line_bottom: layout.plot.bottom as f32,
+            horizontal_line_left: pane_rect.left as f32,
+            horizontal_line_right: pane_rect.right as f32,
+            price_marker_left: price_axis_rect.left as f32 + 1.0,
+            price_marker_right: price_axis_rect.right as f32 - 1.0,
             price_marker_top: screen.y as f32 - 9.0,
             price_marker_bottom: screen.y as f32 + 9.0,
             time_marker_left: time_center as f32 - 55.0,
@@ -2322,6 +2439,11 @@ impl ChartScene<'_> {
 
         let (candles, volume_bars) = if !self.candlestick_points.is_empty()
             && self.histogram_points.len() == self.candlestick_points.len()
+            && self
+                .histogram_points
+                .iter()
+                .zip(self.candlestick_points)
+                .all(|(volume, candle)| volume.timestamp_ms() == candle.timestamp_ms())
             && !visible.is_empty()
             && self.price_range.is_finite()
             && self.price_range > 0.0
@@ -2357,6 +2479,15 @@ impl ChartScene<'_> {
             .series_contexts
             .iter()
             .map(|source| {
+                let Some(pane_rect) = layout.pane_rect(source.pane_id) else {
+                    return SeriesRenderLayer {
+                        series_id: source.series_id,
+                        pane_id: source.pane_id,
+                        price_scale_id: source.price_scale_id,
+                        z_order: source.z_order,
+                        candles: Vec::new(),
+                    };
+                };
                 let visible = source
                     .viewport
                     .visible_range(self.candle_count.checked_sub(1), plot_width);
@@ -2364,7 +2495,7 @@ impl ChartScene<'_> {
                     visible.first as f64,
                     self.candle_count.checked_sub(1),
                     plot_width,
-                ) + layout.plot.left;
+                ) + pane_rect.left;
                 let viewport = source.viewport;
                 let candles = build_candlestick_render_data_at_indices(
                     source.points,
@@ -2373,10 +2504,10 @@ impl ChartScene<'_> {
                         visible_range: visible,
                         first_center_x,
                         bar_spacing: viewport.candle_spacing(),
-                        plot_top: layout.plot.top,
-                        plot_height: layout.plot_height(),
+                        plot_top: pane_rect.top,
+                        plot_height: pane_rect.height(),
                         volume_panel_height: 0.0,
-                        volume_panel_bottom: layout.volume_panel.bottom,
+                        volume_panel_bottom: pane_rect.bottom,
                         price_range: viewport.price_range(),
                         center_scale_value: viewport.center_price(),
                         zoom_y: viewport.zoom_y(),
@@ -2390,6 +2521,7 @@ impl ChartScene<'_> {
                 );
                 SeriesRenderLayer {
                     series_id: source.series_id,
+                    pane_id: source.pane_id,
                     price_scale_id: source.price_scale_id,
                     z_order: source.z_order,
                     candles,
@@ -2402,13 +2534,22 @@ impl ChartScene<'_> {
             .histogram_contexts
             .iter()
             .map(|source| {
+                let Some(pane_rect) = layout.pane_rect(source.pane_id) else {
+                    return HistogramRenderLayer {
+                        series_id: source.series_id,
+                        pane_id: source.pane_id,
+                        price_scale_id: source.price_scale_id,
+                        z_order: source.z_order,
+                        bars: Vec::new(),
+                    };
+                };
                 let viewport = source.viewport;
                 let visible = viewport.visible_range(self.candle_count.checked_sub(1), plot_width);
                 let first_center_x = viewport.logical_to_screen(
                     visible.first as f64,
                     self.candle_count.checked_sub(1),
                     plot_width,
-                ) + layout.plot.left;
+                ) + pane_rect.left;
                 let style = self.series_style;
                 let valid_bar_style = style.candle_width_ratio.is_finite()
                     && style.candle_width_ratio > 0.0
@@ -2438,16 +2579,16 @@ impl ChartScene<'_> {
                                     * viewport.candle_spacing();
                             let baseline_y = viewport.price_to_coordinate(
                                 source.baseline,
-                                layout.plot.top,
-                                layout.plot.bottom,
+                                pane_rect.top,
+                                pane_rect.bottom,
                             )?;
                             let value_y = viewport.price_to_coordinate(
                                 point.value(),
-                                layout.plot.top,
-                                layout.plot.bottom,
+                                pane_rect.top,
+                                pane_rect.bottom,
                             )?;
-                            let top_y = baseline_y.min(value_y).max(layout.plot.top);
-                            let bottom_y = baseline_y.max(value_y).min(layout.plot.bottom);
+                            let top_y = baseline_y.min(value_y).max(pane_rect.top);
+                            let bottom_y = baseline_y.max(value_y).min(pane_rect.bottom);
                             if !center_x.is_finite()
                                 || !top_y.is_finite()
                                 || !bottom_y.is_finite()
@@ -2477,6 +2618,7 @@ impl ChartScene<'_> {
                 };
                 HistogramRenderLayer {
                     series_id: source.series_id,
+                    pane_id: source.pane_id,
                     price_scale_id: source.price_scale_id,
                     z_order: source.z_order,
                     bars,
@@ -2502,6 +2644,187 @@ mod model_scene_tests {
     use crate::histogram::{HistogramPoint, HistogramSeries};
     use crate::series::{CandlestickPoint, CandlestickSeries};
     use crate::time_point::TimePoint;
+
+    #[test]
+    fn price_axes_are_composed_for_each_pane_using_its_own_vertical_range() {
+        use crate::price_scale::{PriceScale, PriceScaleId};
+
+        let primary_id = SeriesId::new(8_111);
+        let secondary_id = SeriesId::new(8_112);
+        let histogram_id = SeriesId::new(8_113);
+        let pane_id = crate::pane::PaneId::new(8_114);
+        let scale_id = PriceScaleId::new(8_115);
+        let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let mut primary = CandlestickSeries::new(primary_id);
+        primary
+            .replace_all([CandlestickPoint::new(time, 9.0, 11.0, 8.0, 10.0).unwrap()])
+            .unwrap();
+        let mut secondary = CandlestickSeries::new(secondary_id);
+        secondary
+            .replace_all([CandlestickPoint::new(time, 90.0, 110.0, 80.0, 100.0).unwrap()])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(primary).unwrap();
+        model.add_series(secondary).unwrap();
+        model
+            .add_histogram_series(HistogramSeries::new(histogram_id))
+            .unwrap();
+        model.add_pane(pane_id, 1.0).unwrap();
+        model.assign_series_to_pane(secondary_id, pane_id).unwrap();
+        model.add_price_scale(PriceScale::new(scale_id)).unwrap();
+        model
+            .assign_series_to_scale(secondary_id, scale_id)
+            .unwrap();
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(primary_id)
+                .set_reference(10.0, 10.0)
+        );
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(secondary_id)
+                .set_reference(40.0, 100.0)
+        );
+
+        let mut scene = ChartScene::from_model(
+            &model,
+            primary_id,
+            histogram_id,
+            ChartSceneConfig::default(),
+        )
+        .unwrap();
+        let (left_count, right_count) = model.price_axis_counts_for_panes();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            800.0,
+            500.0,
+            left_count,
+            right_count,
+            model.panes().panes(),
+        );
+        let layer = scene.build_overlay_layer(&layout);
+        assert_eq!(layer.price_axes.len(), 2);
+        let primary_axis = layer
+            .price_axes
+            .iter()
+            .find(|axis| axis.pane_id == crate::pane::PaneId::PRIMARY)
+            .unwrap();
+        let secondary_axis = layer
+            .price_axes
+            .iter()
+            .find(|axis| axis.pane_id == pane_id)
+            .unwrap();
+        let primary_rect = layout.pane_rect(crate::pane::PaneId::PRIMARY).unwrap();
+        let secondary_rect = layout.pane_rect(pane_id).unwrap();
+        assert!(primary_axis.labels.iter().all(
+            |label| label.y >= primary_rect.top as f32 && label.y <= primary_rect.bottom as f32
+        ));
+        assert!(
+            secondary_axis
+                .labels
+                .iter()
+                .all(|label| label.y >= secondary_rect.top as f32
+                    && label.y <= secondary_rect.bottom as f32)
+        );
+        assert!(primary_axis.current_price_marker.is_some());
+        assert!(secondary_axis.current_price_marker.is_some());
+        assert!(layer.grid_lines.iter().any(|line| {
+            line.start_y == line.end_y
+                && line.start_x == primary_rect.left as f32
+                && line.end_x == primary_rect.right as f32
+        }));
+        assert!(layer.grid_lines.iter().any(|line| {
+            line.start_y == line.end_y
+                && line.start_x == secondary_rect.left as f32
+                && line.end_x == secondary_rect.right as f32
+        }));
+        scene.crosshair_pos = Some(ScreenPoint {
+            x: (secondary_rect.left + secondary_rect.right) * 0.5,
+            y: (secondary_rect.top + secondary_rect.bottom) * 0.5,
+        });
+        let crosshair = scene.build_crosshair_render(&layout).unwrap();
+        assert_eq!(crosshair.pane_id, pane_id);
+        assert_eq!(crosshair.horizontal_line_left, secondary_rect.left as f32);
+        assert_eq!(crosshair.horizontal_line_right, secondary_rect.right as f32);
+        assert_eq!(crosshair.vertical_line_top, layout.plot.top as f32);
+        assert_eq!(crosshair.vertical_line_bottom, layout.plot.bottom as f32);
+        assert!((crosshair.price - 100.0).abs() < 1e-9);
+        assert!(
+            crosshair
+                .price_labels
+                .iter()
+                .all(|label| label.series_id == secondary_id)
+        );
+    }
+
+    #[test]
+    fn series_geometry_uses_assigned_pane_rectangles_and_viewports() {
+        let primary_id = SeriesId::new(8_101);
+        let secondary_id = SeriesId::new(8_102);
+        let histogram_id = SeriesId::new(8_103);
+        let pane_id = crate::pane::PaneId::new(8_104);
+        let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let mut primary = CandlestickSeries::new(primary_id);
+        primary
+            .replace_all([CandlestickPoint::new(time, 9.0, 11.0, 8.0, 10.0).unwrap()])
+            .unwrap();
+        let mut secondary = CandlestickSeries::new(secondary_id);
+        secondary
+            .replace_all([CandlestickPoint::new(time, 90.0, 110.0, 80.0, 100.0).unwrap()])
+            .unwrap();
+
+        let mut model = ChartModel::new();
+        model.add_series(primary).unwrap();
+        model.add_series(secondary).unwrap();
+        model
+            .add_histogram_series(HistogramSeries::new(histogram_id))
+            .unwrap();
+        model.add_pane(pane_id, 1.0).unwrap();
+        model.assign_series_to_pane(secondary_id, pane_id).unwrap();
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(primary_id)
+                .set_reference(10.0, 10.0)
+        );
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(secondary_id)
+                .set_reference(40.0, 100.0)
+        );
+
+        let scene = ChartScene::from_model(
+            &model,
+            primary_id,
+            histogram_id,
+            ChartSceneConfig::default(),
+        )
+        .unwrap();
+        let layout = ChartLayout::compute_with_panes(800.0, 500.0, model.panes().panes());
+        let primary_rect = layout.pane_rect(crate::pane::PaneId::PRIMARY).unwrap();
+        let secondary_rect = layout.pane_rect(pane_id).unwrap();
+        let layer = scene.build_series_layer(&layout);
+        let primary_render = layer
+            .series
+            .iter()
+            .find(|item| item.series_id == primary_id)
+            .unwrap();
+        let secondary_render = layer
+            .series
+            .iter()
+            .find(|item| item.series_id == secondary_id)
+            .unwrap();
+
+        assert_eq!(primary_render.pane_id, crate::pane::PaneId::PRIMARY);
+        assert_eq!(secondary_render.pane_id, pane_id);
+        assert!(primary_render.candles.iter().all(|bar| {
+            bar.high_y.min(bar.low_y) >= primary_rect.top as f32
+                && bar.high_y.max(bar.low_y) <= primary_rect.bottom as f32
+        }));
+        assert!(secondary_render.candles.iter().all(|bar| {
+            bar.high_y.min(bar.low_y) >= secondary_rect.top as f32
+                && bar.high_y.max(bar.low_y) <= secondary_rect.bottom as f32
+        }));
+        assert!(primary_rect.bottom <= secondary_rect.top);
+    }
 
     #[test]
     fn scene_renders_independent_histograms_on_assigned_scales_and_shared_time_indices() {
@@ -2582,18 +2905,25 @@ mod model_scene_tests {
         .unwrap();
         let layout = ChartLayout::compute_with_price_axis_counts(800.0, 500.0, 0, 2);
         let layer = scene.build_series_layer(&layout);
-        assert_eq!(layer.histogram_series.len(), 2);
-        let paired_layer = layer
-            .histogram_series
-            .iter()
-            .find(|item| item.series_id == paired_histogram_id)
-            .unwrap();
+        assert_eq!(layer.histogram_series.len(), 1);
+        assert!(
+            layer
+                .histogram_series
+                .iter()
+                .all(|item| item.series_id != paired_histogram_id)
+        );
+        assert_eq!(layer.volume_bars.len(), 3);
+        assert!(layer.volume_bars.iter().all(|bar| {
+            bar.base_y >= layout.volume_panel.top as f32
+                && bar.base_y <= layout.volume_panel.bottom as f32
+                && bar.height.is_finite()
+                && bar.height >= 0.0
+        }));
         let overlay_layer = layer
             .histogram_series
             .iter()
             .find(|item| item.series_id == overlay_histogram_id)
             .unwrap();
-        assert_eq!(paired_layer.price_scale_id, None);
         assert_eq!(overlay_layer.price_scale_id, Some(overlay_scale_id));
         assert_eq!(
             overlay_layer
@@ -2609,7 +2939,6 @@ mod model_scene_tests {
                 .iter()
                 .all(|bar| bar.top_y.is_finite() && bar.bottom_y.is_finite())
         );
-        assert_ne!(overlay_layer.bars[0].top_y, paired_layer.bars[0].top_y);
         assert_eq!(overlay_layer.z_order, 2);
         assert!(overlay_layer.bars[0].bottom_y > overlay_layer.bars[0].top_y);
         let expected_baseline_y = model
@@ -2618,6 +2947,49 @@ mod model_scene_tests {
             .value_to_coordinate(1_000.0, layout.plot.top, layout.plot.bottom)
             .unwrap() as f32;
         assert!((overlay_layer.bars[0].bottom_y - expected_baseline_y).abs() < 0.01);
+    }
+
+    #[test]
+    fn unpaired_histogram_with_matching_length_stays_in_its_price_pane() {
+        let candle_id = SeriesId::new(8_021);
+        let histogram_id = SeriesId::new(8_022);
+        let times = [
+            TimePoint::new(0, 60_000, 60_000).unwrap(),
+            TimePoint::new(60_000, 120_000, 60_000).unwrap(),
+            TimePoint::new(120_000, 180_000, 60_000).unwrap(),
+        ];
+        let mut candles = CandlestickSeries::new(candle_id);
+        candles
+            .replace_all([
+                CandlestickPoint::new(times[0], 9.0, 11.0, 8.0, 10.0).unwrap(),
+                CandlestickPoint::new(times[1], 10.0, 12.0, 9.0, 11.0).unwrap(),
+            ])
+            .unwrap();
+        let mut histogram = HistogramSeries::new(histogram_id);
+        histogram
+            .replace_all([
+                HistogramPoint::new(times[1], 20.0).unwrap(),
+                HistogramPoint::new(times[2], 30.0).unwrap(),
+            ])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(candles).unwrap();
+        model.add_histogram_series(histogram).unwrap();
+
+        let scene =
+            ChartScene::from_model(&model, candle_id, histogram_id, ChartSceneConfig::default())
+                .unwrap();
+        let layout = ChartLayout::compute(800.0, 500.0);
+        let layer = scene.build_series_layer(&layout);
+
+        assert!(layer.volume_bars.is_empty());
+        let histogram_layer = layer
+            .histogram_series
+            .iter()
+            .find(|layer| layer.series_id == histogram_id)
+            .unwrap();
+        assert_eq!(histogram_layer.bars.len(), 2);
+        assert_eq!(histogram_layer.pane_id, crate::pane::PaneId::PRIMARY);
     }
 
     #[test]
@@ -2918,7 +3290,7 @@ mod model_scene_tests {
         model.add_histogram_series(histogram).unwrap();
         assert!(model.horizontal_viewport_mut().set_bar_spacing(100.0));
 
-        let scene =
+        let mut scene =
             ChartScene::from_model(&model, candle_id, histogram_id, ChartSceneConfig::default())
                 .unwrap();
         assert_eq!(scene.candlestick_points.len(), 2);
@@ -2945,6 +3317,22 @@ mod model_scene_tests {
             ticks
                 .iter()
                 .any(|tick| tick.timestamp_ms == first + 2 * DAY_MS)
+        );
+
+        let layout = ChartLayout::compute(1_000.0, 600.0);
+        let logical_x = scene.viewport.logical_to_screen(
+            2.0,
+            scene.candle_count.checked_sub(1),
+            layout.plot_width(),
+        );
+        scene.crosshair_pos = Some(ScreenPoint {
+            x: layout.plot.left + logical_x,
+            y: (layout.plot.top + layout.plot.bottom) * 0.5,
+        });
+        let crosshair = scene.build_crosshair_render(&layout).unwrap();
+        assert_eq!(
+            crosshair.time_label,
+            crate::time_scale::TimeScale::format_timestamp_label(first + 2 * DAY_MS)
         );
     }
 
@@ -3144,6 +3532,11 @@ mod model_scene_tests {
             y: (layout.plot.top + layout.plot.bottom) * 0.5,
         });
         let crosshair = scene.build_crosshair_render(&layout).unwrap();
+        let active_pane = layout.pane_rect(crosshair.pane_id).unwrap();
+        assert_eq!(crosshair.horizontal_line_left, active_pane.left as f32);
+        assert_eq!(crosshair.horizontal_line_right, active_pane.right as f32);
+        assert_eq!(crosshair.vertical_line_top, layout.plot.top as f32);
+        assert_eq!(crosshair.vertical_line_bottom, layout.plot.bottom as f32);
         let crosshair_axis = crosshair
             .price_labels
             .iter()

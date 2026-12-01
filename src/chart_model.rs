@@ -3,6 +3,7 @@
 use crate::autoscale::CandlestickAutoscaleMode;
 use crate::histogram::{HistogramPoint, HistogramSeries};
 use crate::horizontal_viewport::HorizontalViewport;
+use crate::pane::{Pane, PaneCollection, PaneCollectionError, PaneId};
 use crate::price_format::PriceFormat;
 use crate::price_scale::{PriceScale, PriceScaleId, PriceScaleSide};
 use crate::price_scale_collection::{PriceScaleCollection, PriceScaleCollectionError};
@@ -22,6 +23,8 @@ pub enum ChartModelError {
     PriceScale(PriceScaleCollectionError),
     /// The requested side is not valid for a default price scale.
     InvalidDefaultPriceScaleSide(PriceScaleSide),
+    /// A pane registry operation failed.
+    Pane(PaneCollectionError),
 }
 
 impl From<SeriesCollectionError> for ChartModelError {
@@ -36,6 +39,35 @@ impl From<PriceScaleCollectionError> for ChartModelError {
     }
 }
 
+impl From<PaneCollectionError> for ChartModelError {
+    fn from(error: PaneCollectionError) -> Self {
+        Self::Pane(error)
+    }
+}
+
+/// Series targets for the visible left and right price-axis columns.
+pub type PriceAxisSeriesTargets = (Vec<Option<SeriesId>>, Vec<Option<SeriesId>>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct PaneVerticalViewports {
+    left: VerticalViewport,
+    right: VerticalViewport,
+    overlays: HashMap<PriceScaleId, VerticalViewport>,
+}
+
+impl PaneVerticalViewports {
+    fn new(scale_ids: impl IntoIterator<Item = PriceScaleId>) -> Self {
+        Self {
+            left: VerticalViewport::default(),
+            right: VerticalViewport::default(),
+            overlays: scale_ids
+                .into_iter()
+                .map(|id| (id, VerticalViewport::default()))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 /// Owns chart series, price scales, viewports, and chart-wide navigation state.
 ///
@@ -43,11 +75,13 @@ impl From<PriceScaleCollectionError> for ChartModelError {
 /// derive a consistent scene from one authoritative state.
 pub struct ChartModel {
     series: SeriesCollection,
+    panes: PaneCollection,
     price_scales: PriceScaleCollection,
     horizontal_viewport: HorizontalViewport,
     vertical_viewport: VerticalViewport,
     left_vertical_viewport: VerticalViewport,
     overlay_vertical_viewports: HashMap<PriceScaleId, VerticalViewport>,
+    pane_vertical_viewports: HashMap<PaneId, PaneVerticalViewports>,
     default_scale_assignments: Vec<(SeriesId, PriceScaleSide)>,
     candlestick_autoscale_mode: CandlestickAutoscaleMode,
     zoom_step: f64,
@@ -63,11 +97,13 @@ impl Default for ChartModel {
 
         Self {
             series: SeriesCollection::default(),
+            panes: PaneCollection::default(),
             price_scales: PriceScaleCollection::default(),
             horizontal_viewport,
             vertical_viewport: VerticalViewport::default(),
             left_vertical_viewport: VerticalViewport::default(),
             overlay_vertical_viewports: HashMap::new(),
+            pane_vertical_viewports: HashMap::new(),
             default_scale_assignments: Vec::new(),
             candlestick_autoscale_mode: CandlestickAutoscaleMode::default(),
             zoom_step: 0.08,
@@ -79,6 +115,57 @@ impl ChartModel {
     /// Creates an empty chart model with default horizontal and right-side vertical viewports.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the model-owned pane registry.
+    pub fn panes(&self) -> &PaneCollection {
+        &self.panes
+    }
+
+    /// Registers a new pane with a relative layout height weight.
+    pub fn add_pane(&mut self, id: PaneId, height_weight: f64) -> Result<(), ChartModelError> {
+        self.panes.add_pane(id, height_weight)?;
+        self.pane_vertical_viewports.insert(
+            id,
+            PaneVerticalViewports::new(self.price_scales.scales().map(PriceScale::id)),
+        );
+        Ok(())
+    }
+
+    /// Updates the relative height weight of a registered pane.
+    pub fn set_pane_height_weight(
+        &mut self,
+        id: PaneId,
+        height_weight: f64,
+    ) -> Result<(), ChartModelError> {
+        self.panes.set_height_weight(id, height_weight)?;
+        Ok(())
+    }
+
+    /// Removes an empty non-primary pane.
+    pub fn remove_pane(&mut self, id: PaneId) -> Result<Option<Pane>, ChartModelError> {
+        let removed = self.panes.remove_pane(id)?;
+        if removed.is_some() {
+            self.pane_vertical_viewports.remove(&id);
+        }
+        Ok(removed)
+    }
+
+    /// Returns the pane assigned to a series, defaulting to the primary pane.
+    pub fn pane_for_series(&self, series_id: SeriesId) -> PaneId {
+        self.panes.pane_for_series(series_id)
+    }
+
+    /// Assigns a registered series to a pane and returns its previous pane.
+    pub fn assign_series_to_pane(
+        &mut self,
+        series_id: SeriesId,
+        pane_id: PaneId,
+    ) -> Result<PaneId, ChartModelError> {
+        if self.series.series(series_id).is_none() {
+            return Err(ChartModelError::UnknownSeriesId(series_id));
+        }
+        Ok(self.panes.assign_series(series_id, pane_id)?)
     }
 
     /// Adds a candlestick series. Series identifiers must be unique across all series kinds.
@@ -158,6 +245,7 @@ impl ChartModel {
     pub fn remove_series(&mut self, id: SeriesId) -> Option<ChartSeries> {
         let removed = self.series.remove_series(id)?;
         self.price_scales.unassign_series(id);
+        self.panes.unassign_series(id);
         self.default_scale_assignments
             .retain(|(series_id, _)| *series_id != id);
         Some(removed)
@@ -178,6 +266,9 @@ impl ChartModel {
         self.price_scales.add_scale(scale)?;
         self.overlay_vertical_viewports
             .insert(id, VerticalViewport::default());
+        for pane in self.pane_vertical_viewports.values_mut() {
+            pane.overlays.insert(id, VerticalViewport::default());
+        }
         Ok(())
     }
 
@@ -189,6 +280,9 @@ impl ChartModel {
         let removed = self.price_scales.remove_scale(id)?;
         if removed.is_some() {
             self.overlay_vertical_viewports.remove(&id);
+            for pane in self.pane_vertical_viewports.values_mut() {
+                pane.overlays.remove(&id);
+            }
         }
         Ok(removed)
     }
@@ -250,8 +344,24 @@ impl ChartModel {
             .unwrap_or_else(|| self.default_scale_side_for_series(series_id))
     }
 
-    /// Returns the vertical viewport assigned to a series.
+    /// Returns the vertical viewport assigned to a series, scoped to its pane.
     pub fn vertical_viewport_for_series(&self, series_id: SeriesId) -> &VerticalViewport {
+        let pane_id = self.pane_for_series(series_id);
+        match self.pane_vertical_viewports.get(&pane_id) {
+            Some(pane) if pane_id != PaneId::PRIMARY => {
+                if let Some(scale_id) = self.price_scales.scale_for_series(series_id) {
+                    return pane
+                        .overlays
+                        .get(&scale_id)
+                        .unwrap_or(&self.vertical_viewport);
+                }
+                return match self.default_scale_side_for_series(series_id) {
+                    PriceScaleSide::Left => &pane.left,
+                    PriceScaleSide::Right | PriceScaleSide::Overlay => &pane.right,
+                };
+            }
+            _ => {}
+        }
         if let Some(scale_id) = self.price_scales.scale_for_series(series_id) {
             return self
                 .overlay_vertical_viewports
@@ -264,18 +374,117 @@ impl ChartModel {
         }
     }
 
-    /// Returns mutable access to the vertical viewport assigned to a series.
+    /// Returns mutable access to the vertical viewport assigned to a series and its pane.
     pub fn vertical_viewport_for_series_mut(
         &mut self,
         series_id: SeriesId,
     ) -> &mut VerticalViewport {
-        if let Some(scale_id) = self.price_scales.scale_for_series(series_id) {
+        let pane_id = self.pane_for_series(series_id);
+        let scale_id = self.price_scales.scale_for_series(series_id);
+        let side = self.default_scale_side_for_series(series_id);
+        match self.pane_vertical_viewports.get_mut(&pane_id) {
+            Some(pane) if pane_id != PaneId::PRIMARY => {
+                if let Some(scale_id) = scale_id {
+                    return pane.overlays.entry(scale_id).or_default();
+                }
+                return match side {
+                    PriceScaleSide::Left => &mut pane.left,
+                    PriceScaleSide::Right | PriceScaleSide::Overlay => &mut pane.right,
+                };
+            }
+            _ => {}
+        }
+        if let Some(scale_id) = scale_id {
             return self.overlay_vertical_viewports.entry(scale_id).or_default();
         }
-        match self.default_scale_side_for_series(series_id) {
+        match side {
             PriceScaleSide::Left => &mut self.left_vertical_viewport,
             PriceScaleSide::Right | PriceScaleSide::Overlay => &mut self.vertical_viewport,
         }
+    }
+
+    /// Returns a pane's default left or right price viewport.
+    pub fn pane_vertical_viewport(
+        &self,
+        pane_id: PaneId,
+        side: PriceScaleSide,
+    ) -> Option<&VerticalViewport> {
+        if !self.panes.contains(pane_id) || side == PriceScaleSide::Overlay {
+            return None;
+        }
+        if pane_id == PaneId::PRIMARY {
+            return Some(match side {
+                PriceScaleSide::Left => &self.left_vertical_viewport,
+                PriceScaleSide::Right => &self.vertical_viewport,
+                PriceScaleSide::Overlay => unreachable!(),
+            });
+        }
+        self.pane_vertical_viewports
+            .get(&pane_id)
+            .map(|pane| match side {
+                PriceScaleSide::Left => &pane.left,
+                PriceScaleSide::Right => &pane.right,
+                PriceScaleSide::Overlay => unreachable!(),
+            })
+    }
+
+    /// Returns mutable access to a pane's default left or right price viewport.
+    pub fn pane_vertical_viewport_mut(
+        &mut self,
+        pane_id: PaneId,
+        side: PriceScaleSide,
+    ) -> Option<&mut VerticalViewport> {
+        if !self.panes.contains(pane_id) || side == PriceScaleSide::Overlay {
+            return None;
+        }
+        if pane_id == PaneId::PRIMARY {
+            return Some(match side {
+                PriceScaleSide::Left => &mut self.left_vertical_viewport,
+                PriceScaleSide::Right => &mut self.vertical_viewport,
+                PriceScaleSide::Overlay => unreachable!(),
+            });
+        }
+        self.pane_vertical_viewports
+            .get_mut(&pane_id)
+            .map(|pane| match side {
+                PriceScaleSide::Left => &mut pane.left,
+                PriceScaleSide::Right => &mut pane.right,
+                PriceScaleSide::Overlay => unreachable!(),
+            })
+    }
+
+    /// Returns an explicit overlay viewport within the requested pane.
+    pub fn pane_overlay_vertical_viewport(
+        &self,
+        pane_id: PaneId,
+        scale_id: PriceScaleId,
+    ) -> Option<&VerticalViewport> {
+        if !self.panes.contains(pane_id) || self.price_scales.scale(scale_id).is_none() {
+            return None;
+        }
+        if pane_id == PaneId::PRIMARY {
+            return self.overlay_vertical_viewports.get(&scale_id);
+        }
+        self.pane_vertical_viewports
+            .get(&pane_id)
+            .and_then(|pane| pane.overlays.get(&scale_id))
+    }
+
+    /// Returns mutable access to an explicit overlay viewport within the requested pane.
+    pub fn pane_overlay_vertical_viewport_mut(
+        &mut self,
+        pane_id: PaneId,
+        scale_id: PriceScaleId,
+    ) -> Option<&mut VerticalViewport> {
+        if !self.panes.contains(pane_id) || self.price_scales.scale(scale_id).is_none() {
+            return None;
+        }
+        if pane_id == PaneId::PRIMARY {
+            return self.overlay_vertical_viewports.get_mut(&scale_id);
+        }
+        self.pane_vertical_viewports
+            .get_mut(&pane_id)
+            .and_then(|pane| pane.overlays.get_mut(&scale_id))
     }
 
     /// Returns the viewport owned by an explicit overlay scale, if it exists.
@@ -430,10 +639,58 @@ impl ChartModel {
         (left, right)
     }
 
+    /// Returns the series targets for each visible price-axis column in one pane.
+    pub fn price_axis_series_targets_for_pane(
+        &self,
+        pane_id: PaneId,
+    ) -> Option<PriceAxisSeriesTargets> {
+        if !self.panes.contains(pane_id) {
+            return None;
+        }
+        let mut left = Vec::new();
+        let mut right = vec![None];
+        let left_default_source = self
+            .series
+            .iter()
+            .filter(|series| {
+                self.pane_for_series(series.id()) == pane_id
+                    && self.price_scales.scale_for_series(series.id()).is_none()
+                    && self.default_scale_side_for_series(series.id()) == PriceScaleSide::Left
+            })
+            .min_by_key(|series| self.series.series_order(series.id()).unwrap_or(usize::MAX))
+            .map(|series| series.id());
+        if let Some(series_id) = left_default_source {
+            left.push(Some(series_id));
+        }
+        for scale in self.price_scales.scales() {
+            let Some(series_id) = self
+                .price_scales
+                .series_for_scale(scale.id())
+                .filter(|series_id| self.pane_for_series(*series_id) == pane_id)
+                .min_by_key(|series_id| self.series.series_order(*series_id).unwrap_or(usize::MAX))
+            else {
+                continue;
+            };
+            match scale.side() {
+                PriceScaleSide::Left => left.push(Some(series_id)),
+                PriceScaleSide::Right => right.push(Some(series_id)),
+                PriceScaleSide::Overlay => {}
+            }
+        }
+        Some((left, right))
+    }
+
+    /// Returns the maximum number of left and right axis columns required by any pane.
+    pub fn price_axis_counts_for_panes(&self) -> (usize, usize) {
+        self.panes.panes().iter().fold((0, 0), |counts, pane| {
+            let (left, right) = self.price_axis_series_targets_for_pane(pane.id()).unwrap();
+            (counts.0.max(left.len()), counts.1.max(right.len()))
+        })
+    }
+
     /// Returns the number of reserved left and right price-axis columns.
     pub fn price_axis_counts(&self) -> (usize, usize) {
-        let (left, right) = self.price_axis_series_targets();
-        (left.len(), right.len())
+        self.price_axis_counts_for_panes()
     }
 
     pub(crate) fn price_scales(&self) -> &PriceScaleCollection {
@@ -684,6 +941,13 @@ impl ChartModel {
         for viewport in self.overlay_vertical_viewports.values_mut() {
             viewport.reset();
         }
+        for pane in self.pane_vertical_viewports.values_mut() {
+            pane.left.reset();
+            pane.right.reset();
+            for viewport in pane.overlays.values_mut() {
+                viewport.reset();
+            }
+        }
     }
 
     /// Resizes the horizontal viewport while applying the configured range-preservation policy.
@@ -707,6 +971,198 @@ mod tests {
     use crate::price_format::PriceFormatKind;
     use crate::price_scale::PriceScale;
     use crate::series::CandlestickSeries;
+
+    #[test]
+    fn pane_viewports_are_independent_for_default_and_overlay_scales() {
+        let mut model = ChartModel::new();
+        let pane_id = PaneId::new(9_301);
+        let primary_series = SeriesId::new(9_302);
+        let secondary_series = SeriesId::new(9_303);
+        let overlay_id = PriceScaleId::new(9_304);
+        model
+            .add_series(CandlestickSeries::new(primary_series))
+            .unwrap();
+        model
+            .add_series(CandlestickSeries::new(secondary_series))
+            .unwrap();
+        model.add_pane(pane_id, 1.0).unwrap();
+        model
+            .assign_series_to_pane(secondary_series, pane_id)
+            .unwrap();
+
+        assert!(
+            model
+                .pane_vertical_viewport_mut(pane_id, PriceScaleSide::Right)
+                .unwrap()
+                .set_reference(40.0, 80.0)
+        );
+        assert_eq!(
+            model
+                .vertical_viewport_for_series(secondary_series)
+                .reference(),
+            (40.0, 80.0)
+        );
+        assert_eq!(
+            model
+                .vertical_viewport_for_series(primary_series)
+                .reference(),
+            (1.0, 0.0)
+        );
+
+        model.add_price_scale(PriceScale::new(overlay_id)).unwrap();
+        model
+            .assign_series_to_scale(secondary_series, overlay_id)
+            .unwrap();
+        assert!(
+            model
+                .pane_overlay_vertical_viewport_mut(pane_id, overlay_id)
+                .unwrap()
+                .set_reference(20.0, 10.0)
+        );
+        assert_eq!(
+            model
+                .vertical_viewport_for_series(secondary_series)
+                .reference(),
+            (20.0, 10.0)
+        );
+        assert_eq!(
+            model
+                .overlay_vertical_viewport(overlay_id)
+                .unwrap()
+                .reference(),
+            (1.0, 0.0)
+        );
+        assert_eq!(
+            model
+                .pane_overlay_vertical_viewport(PaneId::PRIMARY, overlay_id)
+                .unwrap()
+                .reference(),
+            (1.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn pane_viewports_follow_pane_and_price_scale_lifecycle() {
+        let mut model = ChartModel::new();
+        let pane_id = PaneId::new(9_311);
+        let scale_id = PriceScaleId::new(9_312);
+        model.add_pane(pane_id, 2.0).unwrap();
+        model.add_price_scale(PriceScale::new(scale_id)).unwrap();
+        assert!(
+            model
+                .pane_overlay_vertical_viewport(pane_id, scale_id)
+                .is_some()
+        );
+        assert!(model.remove_price_scale(scale_id).unwrap().is_some());
+        assert!(
+            model
+                .pane_overlay_vertical_viewport(pane_id, scale_id)
+                .is_none()
+        );
+        assert!(model.remove_pane(pane_id).unwrap().is_some());
+        assert!(
+            model
+                .pane_vertical_viewport(pane_id, PriceScaleSide::Right)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn chart_model_owns_pane_assignments_for_all_series_kinds_and_cleans_them_on_removal() {
+        let candle_id = SeriesId::new(9_101);
+        let histogram_id = SeriesId::new(9_102);
+        let pane_id = PaneId::new(9_103);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(candle_id)).unwrap();
+        model
+            .add_histogram_series(HistogramSeries::new(histogram_id))
+            .unwrap();
+        model.add_pane(pane_id, 2.0).unwrap();
+
+        assert_eq!(model.pane_for_series(candle_id), PaneId::PRIMARY);
+        assert_eq!(
+            model.assign_series_to_pane(candle_id, pane_id),
+            Ok(PaneId::PRIMARY)
+        );
+        assert_eq!(
+            model.assign_series_to_pane(histogram_id, pane_id),
+            Ok(PaneId::PRIMARY)
+        );
+        assert_eq!(model.pane_for_series(candle_id), pane_id);
+        assert_eq!(model.pane_for_series(histogram_id), pane_id);
+        assert_eq!(
+            model.remove_pane(pane_id),
+            Err(ChartModelError::Pane(
+                PaneCollectionError::PaneHasAssignedSeries(pane_id)
+            ))
+        );
+
+        assert!(model.remove_series(candle_id).is_some());
+        assert!(model.remove_series(histogram_id).is_some());
+        assert_eq!(model.remove_pane(pane_id).unwrap().unwrap().id(), pane_id);
+        assert_eq!(model.panes().len(), 1);
+    }
+
+    #[test]
+    fn price_axis_targets_are_scoped_to_their_assigned_pane() {
+        let mut model = ChartModel::new();
+        let primary_id = SeriesId::new(9_321);
+        let secondary_id = SeriesId::new(9_322);
+        let pane_id = PaneId::new(9_323);
+        let overlay_id = PriceScaleId::new(9_324);
+        model
+            .add_series(CandlestickSeries::new(primary_id))
+            .unwrap();
+        model
+            .add_series(CandlestickSeries::new(secondary_id))
+            .unwrap();
+        model.add_pane(pane_id, 1.0).unwrap();
+        model.assign_series_to_pane(secondary_id, pane_id).unwrap();
+        model
+            .assign_series_to_default_scale(primary_id, PriceScaleSide::Left)
+            .unwrap();
+        let mut overlay = PriceScale::new(overlay_id);
+        overlay.set_side(PriceScaleSide::Right);
+        model.add_price_scale(overlay).unwrap();
+        model
+            .assign_series_to_scale(secondary_id, overlay_id)
+            .unwrap();
+
+        let (primary_left, primary_right) = model
+            .price_axis_series_targets_for_pane(PaneId::PRIMARY)
+            .unwrap();
+        let (secondary_left, secondary_right) =
+            model.price_axis_series_targets_for_pane(pane_id).unwrap();
+        assert_eq!(primary_left, vec![Some(primary_id)]);
+        assert_eq!(primary_right, vec![None]);
+        assert!(secondary_left.is_empty());
+        assert_eq!(secondary_right, vec![None, Some(secondary_id)]);
+        assert_eq!(model.price_axis_counts_for_panes(), (1, 2));
+        assert!(
+            model
+                .price_axis_series_targets_for_pane(PaneId::new(99_999))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn chart_model_rejects_unknown_series_and_unknown_panes_for_assignment() {
+        let mut model = ChartModel::new();
+        let series_id = SeriesId::new(9_201);
+        let pane_id = PaneId::new(9_202);
+        model.add_series(CandlestickSeries::new(series_id)).unwrap();
+        assert_eq!(
+            model.assign_series_to_pane(series_id, pane_id),
+            Err(ChartModelError::Pane(PaneCollectionError::UnknownPaneId(
+                pane_id
+            ))),
+        );
+        assert_eq!(
+            model.assign_series_to_pane(SeriesId::new(99_999), PaneId::PRIMARY),
+            Err(ChartModelError::UnknownSeriesId(SeriesId::new(99_999))),
+        );
+        assert_eq!(model.pane_for_series(series_id), PaneId::PRIMARY);
+    }
 
     #[test]
     fn interaction_facing_model_api_exposes_native_viewport_operations() {

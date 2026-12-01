@@ -27,6 +27,7 @@ pub mod layout;
 pub mod localization;
 pub mod localization_runtime;
 pub mod logical_range;
+pub mod pane;
 pub mod price_format;
 pub mod price_scale;
 mod price_scale_collection;
@@ -67,6 +68,9 @@ pub use localization_runtime::{
 
 /// Per-series price format configuration and precision helpers.
 pub use price_format::{PriceFormat, PriceFormatError, PriceFormatKind, precision_by_min_move};
+
+/// Stable pane identities and series-to-pane assignments.
+pub use pane::{Pane, PaneCollection, PaneCollectionError, PaneId};
 
 /// Price scale identity, modes, sides, and transformations.
 pub use price_scale::{
