@@ -8,7 +8,10 @@ use crate::layout::Rect;
 use crate::pane::PaneId;
 use crate::price_scale::PriceScaleSide;
 use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
-use crate::scene::{CurrentPriceMarker, HistogramRenderLayer, RenderLayer, SeriesRenderLayer};
+use crate::scene::{
+    CurrentPriceMarker, HistogramRenderLayer, RenderLayer, SeriesMarkerRender, SeriesRenderLayer,
+};
+use crate::series_markers::{SeriesMarkerShape, SeriesMarkerZOrder};
 
 #[derive(Debug, Clone)]
 /// A hit-test result paired with the index of the matched object.
@@ -458,6 +461,450 @@ impl HitTestable for HistogramRenderHitTest {
     }
 }
 
+/// Hit-test adapter for one renderer-neutral series-marker glyph and optional label.
+#[derive(Debug, Clone)]
+pub struct SeriesMarkerRenderHitTest {
+    marker: SeriesMarkerRender,
+    tolerance: f64,
+}
+
+impl SeriesMarkerRenderHitTest {
+    /// Creates a marker hit tester, rejecting invalid tolerance or unusable geometry.
+    pub fn new(marker: SeriesMarkerRender, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 || !marker.price.is_finite() {
+            return None;
+        }
+        let has_glyph = marker.x.is_finite()
+            && marker.glyph_y.is_finite()
+            && marker.glyph_size.is_finite()
+            && marker.glyph_size > 0.0
+            && marker.shape_size.is_finite()
+            && marker.shape_size > 1.0
+            && match marker.shape {
+                SeriesMarkerShape::Circle | SeriesMarkerShape::Square => true,
+                SeriesMarkerShape::ArrowUp | SeriesMarkerShape::ArrowDown => marker
+                    .arrow_base_width
+                    .is_some_and(|width| width.is_finite() && width > 0.0),
+            };
+        let has_text = Self::text_rect(&marker).is_some();
+        (has_glyph || has_text).then_some(Self { marker, tolerance })
+    }
+
+    /// Returns the marker render data used by this adapter.
+    pub fn marker(&self) -> &SeriesMarkerRender {
+        &self.marker
+    }
+
+    /// Returns the pointer tolerance in screen pixels.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    fn text_rect(marker: &SeriesMarkerRender) -> Option<HitRect> {
+        marker.text.as_ref()?;
+        let text = marker.text_layout.as_ref()?;
+        if ![text.x, text.y, text.width, text.height]
+            .iter()
+            .all(|value| value.is_finite())
+            || text.width <= 0.0
+            || text.height <= 0.0
+        {
+            return None;
+        }
+        HitRect::new(
+            f64::from(text.x),
+            f64::from(text.y) - f64::from(text.height) * 0.5,
+            f64::from(text.x) + f64::from(text.width),
+            f64::from(text.y) + f64::from(text.height) * 0.5,
+        )
+    }
+
+    fn hit_test_at(&self, screen_x: f64, screen_y: f64, pane_rect: Rect) -> Option<HitResult> {
+        if !screen_x.is_finite() || !screen_y.is_finite() || !pane_rect.is_valid() {
+            return None;
+        }
+
+        let mut best: Option<(f64, ScreenPoint)> = self.glyph_hit(screen_x, screen_y, pane_rect);
+        if let Some(text_rect) =
+            Self::text_rect(&self.marker).and_then(|rect| rect.intersection(pane_rect))
+        {
+            let (distance, screen_point) = text_rect.distance_to(screen_x, screen_y);
+            if distance <= self.tolerance
+                && best.is_none_or(|(best_distance, _)| distance < best_distance)
+            {
+                best = Some((distance, screen_point));
+            }
+        }
+
+        let (distance, screen_point) = best?;
+        Some(HitResult {
+            kind: HitKind::SeriesMarker {
+                series_id: self.marker.series_id,
+                marker_id: self.marker.marker_id.clone(),
+                collection_index: self.marker.collection_index,
+                timestamp_ms: self.marker.timestamp_ms,
+                logical_index: self.marker.logical_index,
+            },
+            screen_point,
+            data_point: DataPoint {
+                index: self.marker.logical_index as f64,
+                price: self.marker.price,
+            },
+            distance,
+        })
+    }
+
+    fn glyph_hit(
+        &self,
+        screen_x: f64,
+        screen_y: f64,
+        pane_rect: Rect,
+    ) -> Option<(f64, ScreenPoint)> {
+        let marker = &self.marker;
+        if marker.glyph_size <= 0.0 || marker.shape_size <= 0.0 {
+            return None;
+        }
+
+        let center_x = f64::from(marker.x);
+        let center_y = f64::from(marker.glyph_y);
+        let shape_size = f64::from(marker.shape_size);
+        let half_shape = (shape_size - 1.0) * 0.5;
+
+        match marker.shape {
+            SeriesMarkerShape::Circle => {
+                let (distance, screen_point) = clipped_circle_distance(
+                    center_x, center_y, half_shape, screen_x, screen_y, pane_rect,
+                )?;
+                (distance <= self.tolerance + 2.0).then_some((distance, screen_point))
+            }
+            SeriesMarkerShape::Square => {
+                let left = center_x - half_shape;
+                let top = center_y - half_shape;
+                let rect = HitRect::new(left, top, left + shape_size, top + shape_size)?
+                    .intersection(pane_rect)?;
+                let (distance, screen_point) = rect.distance_to(screen_x, screen_y);
+                (distance <= self.tolerance).then_some((distance, screen_point))
+            }
+            SeriesMarkerShape::ArrowUp | SeriesMarkerShape::ArrowDown => self.arrow_hit(
+                screen_x, screen_y, pane_rect, center_x, center_y, half_shape,
+            ),
+        }
+    }
+
+    fn arrow_hit(
+        &self,
+        screen_x: f64,
+        screen_y: f64,
+        pane_rect: Rect,
+        center_x: f64,
+        center_y: f64,
+        half_arrow: f64,
+    ) -> Option<(f64, ScreenPoint)> {
+        let base_width = f64::from(self.marker.arrow_base_width?);
+        if half_arrow <= 0.0 || base_width <= 0.0 {
+            return None;
+        }
+        let half_base = (base_width - 1.0) * 0.5;
+        let up = self.marker.shape == SeriesMarkerShape::ArrowUp;
+        let mut best: Option<(f64, ScreenPoint)> = None;
+
+        let triangle = if up {
+            [
+                ScreenPoint {
+                    x: center_x - half_arrow,
+                    y: center_y,
+                },
+                ScreenPoint {
+                    x: center_x,
+                    y: center_y - half_arrow,
+                },
+                ScreenPoint {
+                    x: center_x + half_arrow,
+                    y: center_y,
+                },
+            ]
+        } else {
+            [
+                ScreenPoint {
+                    x: center_x - half_arrow,
+                    y: center_y,
+                },
+                ScreenPoint {
+                    x: center_x,
+                    y: center_y + half_arrow,
+                },
+                ScreenPoint {
+                    x: center_x + half_arrow,
+                    y: center_y,
+                },
+            ]
+        };
+        let clipped_triangle = clip_polygon_to_rect(&triangle, pane_rect);
+        if clipped_triangle.len() >= 3 {
+            let (distance, point) = polygon_distance(&clipped_triangle, screen_x, screen_y);
+            if distance <= self.tolerance + 3.0 {
+                best = Some((distance, point));
+            }
+        }
+
+        let shaft_top = if up { center_y } else { center_y - half_arrow };
+        let shaft_bottom = if up { center_y + half_arrow } else { center_y };
+        if let Some(shaft) = HitRect::new(
+            center_x - half_base,
+            shaft_top,
+            center_x - half_base + base_width,
+            shaft_bottom,
+        )
+        .and_then(|rect| rect.intersection(pane_rect))
+        {
+            let (distance, point) = shaft.distance_to(screen_x, screen_y);
+            if distance <= self.tolerance + 2.0
+                && best.is_none_or(|(best_distance, _)| distance < best_distance)
+            {
+                best = Some((distance, point));
+            }
+        }
+        best
+    }
+}
+
+fn clipped_circle_distance(
+    center_x: f64,
+    center_y: f64,
+    radius: f64,
+    x: f64,
+    y: f64,
+    clip: Rect,
+) -> Option<(f64, ScreenPoint)> {
+    if radius < 0.0 || !radius.is_finite() || !clip.is_valid() {
+        return None;
+    }
+    let dx = x - center_x;
+    let dy = y - center_y;
+    let length = dx.hypot(dy);
+    if length <= radius {
+        return Some((0.0, ScreenPoint { x, y }));
+    }
+
+    let mut best: Option<(f64, ScreenPoint)> = None;
+    if length > 0.0 {
+        let point = ScreenPoint {
+            x: center_x + dx / length * radius,
+            y: center_y + dy / length * radius,
+        };
+        if point.x >= clip.left
+            && point.x <= clip.right
+            && point.y >= clip.top
+            && point.y <= clip.bottom
+        {
+            best = Some(((x - point.x).hypot(y - point.y), point));
+        }
+    }
+
+    for edge_x in [clip.left, clip.right] {
+        let offset = edge_x - center_x;
+        let remainder = radius * radius - offset * offset;
+        if remainder >= 0.0 {
+            let delta = remainder.sqrt();
+            for edge_y in [center_y - delta, center_y + delta] {
+                if edge_y >= clip.top && edge_y <= clip.bottom {
+                    let point = ScreenPoint {
+                        x: edge_x,
+                        y: edge_y,
+                    };
+                    let candidate = ((x - point.x).hypot(y - point.y), point);
+                    if best.is_none_or(|current| candidate.0 < current.0) {
+                        best = Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    for edge_y in [clip.top, clip.bottom] {
+        let offset = edge_y - center_y;
+        let remainder = radius * radius - offset * offset;
+        if remainder >= 0.0 {
+            let delta = remainder.sqrt();
+            for edge_x in [center_x - delta, center_x + delta] {
+                if edge_x >= clip.left && edge_x <= clip.right {
+                    let point = ScreenPoint {
+                        x: edge_x,
+                        y: edge_y,
+                    };
+                    let candidate = ((x - point.x).hypot(y - point.y), point);
+                    if best.is_none_or(|current| candidate.0 < current.0) {
+                        best = Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn clip_polygon_to_rect(points: &[ScreenPoint], clip: Rect) -> Vec<ScreenPoint> {
+    let mut polygon = points.to_vec();
+    for edge in 0..4 {
+        if polygon.is_empty() {
+            break;
+        }
+        let input = std::mem::take(&mut polygon);
+        let inside = |point: ScreenPoint| match edge {
+            0 => point.x >= clip.left,
+            1 => point.x <= clip.right,
+            2 => point.y >= clip.top,
+            _ => point.y <= clip.bottom,
+        };
+        let intersection = |start: ScreenPoint, end: ScreenPoint| match edge {
+            0 | 1 => {
+                let x = if edge == 0 { clip.left } else { clip.right };
+                let t = (x - start.x) / (end.x - start.x);
+                ScreenPoint {
+                    x,
+                    y: start.y + t * (end.y - start.y),
+                }
+            }
+            _ => {
+                let y = if edge == 2 { clip.top } else { clip.bottom };
+                let t = (y - start.y) / (end.y - start.y);
+                ScreenPoint {
+                    x: start.x + t * (end.x - start.x),
+                    y,
+                }
+            }
+        };
+        let mut previous = *input.last().expect("non-empty polygon");
+        for current in input {
+            let previous_inside = inside(previous);
+            let current_inside = inside(current);
+            match (previous_inside, current_inside) {
+                (true, true) => polygon.push(current),
+                (true, false) => polygon.push(intersection(previous, current)),
+                (false, true) => {
+                    polygon.push(intersection(previous, current));
+                    polygon.push(current);
+                }
+                (false, false) => {}
+            }
+            previous = current;
+        }
+    }
+    polygon
+}
+
+fn point_on_segment(point: ScreenPoint, start: ScreenPoint, end: ScreenPoint) -> bool {
+    let cross = (point.x - start.x) * (end.y - start.y) - (point.y - start.y) * (end.x - start.x);
+    cross.abs() <= 1e-9
+        && point.x >= start.x.min(end.x)
+        && point.x <= start.x.max(end.x)
+        && point.y >= start.y.min(end.y)
+        && point.y <= start.y.max(end.y)
+}
+
+fn polygon_distance(points: &[ScreenPoint], x: f64, y: f64) -> (f64, ScreenPoint) {
+    let point = ScreenPoint { x, y };
+    let mut inside = false;
+    for index in 0..points.len() {
+        let a = points[index];
+        let b = points[(index + 1) % points.len()];
+        if point_on_segment(point, a, b) {
+            return (0.0, point);
+        }
+        if (a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+    }
+    if inside {
+        return (0.0, point);
+    }
+    (0..points.len())
+        .map(|index| segment_distance(point, points[index], points[(index + 1) % points.len()]))
+        .min_by(|left, right| left.0.total_cmp(&right.0))
+        .unwrap_or((f64::INFINITY, point))
+}
+
+impl HitTestable for SeriesMarkerRenderHitTest {
+    fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        let pane_rect = ctx.layout.pane_rect(self.marker.pane_id)?;
+        if ctx.screen_x < pane_rect.left
+            || ctx.screen_x > pane_rect.right
+            || ctx.screen_y < pane_rect.top
+            || ctx.screen_y > pane_rect.bottom
+        {
+            return None;
+        }
+        self.hit_test_at(ctx.screen_x, ctx.screen_y, pane_rect)
+    }
+
+    fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        if ctx.pane_id() != self.marker.pane_id || !ctx.is_inside_plot() {
+            return None;
+        }
+        let legacy = ctx.hit_test_context();
+        self.hit_test_at(legacy.screen_x, legacy.screen_y, ctx.plot_rect())
+    }
+}
+
+/// Scene-owned marker hit-test candidates, ordered from back to front in paint order.
+#[derive(Debug, Clone)]
+pub struct SceneSeriesMarkerHitTestCandidates {
+    objects: Vec<PaneHitTestObject<SeriesMarkerRenderHitTest>>,
+}
+
+impl SceneSeriesMarkerHitTestCandidates {
+    /// Builds marker hit-test candidates from the marker render layer.
+    ///
+    /// Candidates are sorted by marker layer, owning-series z-order, timestamp,
+    /// and collection order so reverse iteration follows visual paint order.
+    pub fn new(layer: &RenderLayer, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        let mut markers = layer.series_markers.iter().enumerate().collect::<Vec<_>>();
+        markers.sort_by_key(|(index, marker)| {
+            let layer = match marker.z_order {
+                SeriesMarkerZOrder::Normal => 0_u8,
+                SeriesMarkerZOrder::AboveSeries => 1,
+                SeriesMarkerZOrder::Top => 2,
+            };
+            (
+                layer,
+                marker.series_z_order,
+                marker.timestamp_ms,
+                marker.collection_index,
+                *index,
+            )
+        });
+        let objects = markers
+            .into_iter()
+            .filter_map(|(_, marker)| {
+                SeriesMarkerRenderHitTest::new(marker.clone(), tolerance)
+                    .map(|adapter| PaneHitTestObject::new(marker.pane_id, adapter))
+            })
+            .collect();
+        Some(Self { objects })
+    }
+
+    /// Returns the nearest marker hit, preferring the visually topmost marker on equal distances.
+    pub fn hit_test(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitTesterResult> {
+        hit_test_objects_in_pane(&self.objects, ctx)
+    }
+
+    /// Returns all matching markers in front-to-back paint order.
+    pub fn hit_test_all(&self, ctx: &PaneHitTestContext<'_>) -> Vec<(usize, HitResult)> {
+        hit_test_all_in_pane(&self.objects, ctx)
+    }
+
+    /// Returns the number of valid marker candidates.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Returns whether no valid marker candidates were produced.
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+}
 /// Hit-test adapter for the rendered horizontal line of a current-price marker.
 #[derive(Debug, Clone)]
 pub struct PriceLineRenderHitTest {
@@ -1641,6 +2088,25 @@ impl HitTestable for VolumeRenderHitTest {
     }
 }
 
+fn segment_distance(
+    point: ScreenPoint,
+    start: ScreenPoint,
+    end: ScreenPoint,
+) -> (f64, ScreenPoint) {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let length_squared = dx * dx + dy * dy;
+    let t = if length_squared > 0.0 {
+        (((point.x - start.x) * dx + (point.y - start.y) * dy) / length_squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let closest = ScreenPoint {
+        x: start.x + t * dx,
+        y: start.y + t * dy,
+    };
+    ((point.x - closest.x).hypot(point.y - closest.y), closest)
+}
 #[derive(Debug, Clone, Copy)]
 struct HitRect {
     left: f64,
@@ -4214,5 +4680,349 @@ mod series_specific_viewport_hit_tests {
             .unwrap();
         assert!((legacy_candle.data_point.price - expected_candle_price).abs() < 1e-9);
         assert!((legacy_histogram.data_point.price - expected_histogram_price).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod series_marker_hit_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::scene::{ChartViewportSnapshot, SeriesMarkerTextRender};
+    use crate::series::SeriesId;
+    use crate::series_markers::{SeriesMarkerPosition, SeriesMarkerShape, SeriesMarkerZOrder};
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn marker(shape: SeriesMarkerShape) -> SeriesMarkerRender {
+        SeriesMarkerRender {
+            series_id: SeriesId::new(7),
+            pane_id: PaneId::PRIMARY,
+            price_scale_id: None,
+            series_z_order: 1,
+            z_order: SeriesMarkerZOrder::Normal,
+            timestamp_ms: 1_700_000_000_000,
+            logical_index: 4,
+            marker_id: Some("entry-7".to_owned()),
+            text: None,
+            shape,
+            position: SeriesMarkerPosition::InBar,
+            color: crate::RenderColor::GREEN,
+            size: 1.0,
+            price: 42.5,
+            x: 100.0,
+            y: 60.0,
+            glyph_size: 10.0,
+            shape_size: 9.0,
+            arrow_base_width: matches!(
+                shape,
+                SeriesMarkerShape::ArrowUp | SeriesMarkerShape::ArrowDown
+            )
+            .then_some(3.0),
+            shape_margin: 3.0,
+            glyph_y: 60.0,
+            text_layout: None,
+            collection_index: 2,
+        }
+    }
+
+    fn pane_context<'a>(
+        viewport: &'a ChartViewportSnapshot,
+        layout: &'a ChartLayout,
+        x: f64,
+        y: f64,
+    ) -> PaneHitTestContext<'a> {
+        HitTestContext::new_for_pane(viewport, layout, PaneId::PRIMARY, x, y, 10).unwrap()
+    }
+
+    fn viewport() -> ChartViewportSnapshot {
+        let horizontal = HorizontalViewport::new();
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(0.0, 100.0);
+        ChartViewportSnapshot::new(horizontal, vertical)
+    }
+
+    #[test]
+    fn all_marker_shapes_hit_their_rendered_centers() {
+        for shape in [
+            SeriesMarkerShape::Circle,
+            SeriesMarkerShape::Square,
+            SeriesMarkerShape::ArrowUp,
+            SeriesMarkerShape::ArrowDown,
+        ] {
+            let adapter = SeriesMarkerRenderHitTest::new(marker(shape), 0.0).unwrap();
+            let layout = ChartLayout::compute(640.0, 480.0);
+            let viewport = viewport();
+            let ctx = pane_context(&viewport, &layout, 100.0, 60.0);
+            let hit = adapter.hit_test_in_pane(&ctx).unwrap();
+            assert_eq!(hit.distance, 0.0, "{shape:?}");
+            assert_eq!(hit.data_point.index, 4.0);
+            assert_eq!(hit.data_point.price, 42.5);
+            assert!(matches!(hit.kind, HitKind::SeriesMarker { .. }));
+        }
+    }
+
+    #[test]
+    fn arrow_head_and_shaft_are_independently_hit_testable() {
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let up = SeriesMarkerRenderHitTest::new(marker(SeriesMarkerShape::ArrowUp), 0.0).unwrap();
+        let head = pane_context(&viewport, &layout, 100.0, 56.0);
+        let shaft = pane_context(&viewport, &layout, 100.0, 63.0);
+        assert!(up.hit_test_in_pane(&head).is_some());
+        assert!(up.hit_test_in_pane(&shaft).is_some());
+
+        let down =
+            SeriesMarkerRenderHitTest::new(marker(SeriesMarkerShape::ArrowDown), 0.0).unwrap();
+        let down_head = pane_context(&viewport, &layout, 100.0, 64.0);
+        let down_shaft = pane_context(&viewport, &layout, 100.0, 57.0);
+        assert!(down.hit_test_in_pane(&down_head).is_some());
+        assert!(down.hit_test_in_pane(&down_shaft).is_some());
+    }
+
+    #[test]
+    fn measured_label_can_be_hit_without_a_glyph() {
+        let mut render = marker(SeriesMarkerShape::Circle);
+        render.glyph_size = 0.0;
+        render.shape_size = 0.0;
+        render.text = Some("BUY".to_owned());
+        render.text_layout = Some(SeriesMarkerTextRender {
+            content: "BUY".to_owned(),
+            x: 120.0,
+            y: 80.0,
+            width: 24.0,
+            height: 12.0,
+        });
+        let adapter = SeriesMarkerRenderHitTest::new(render, 0.0).unwrap();
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let ctx = pane_context(&viewport, &layout, 130.0, 80.0);
+        let hit = adapter.hit_test_in_pane(&ctx).unwrap();
+        assert_eq!(hit.distance, 0.0);
+        assert_eq!(hit.data_point.price, 42.5);
+    }
+
+    #[test]
+    fn text_and_glyph_overlap_remains_a_single_marker_hit() {
+        let mut render = marker(SeriesMarkerShape::Square);
+        render.text = Some("X".to_owned());
+        render.text_layout = Some(SeriesMarkerTextRender {
+            content: "X".to_owned(),
+            x: 96.0,
+            y: 60.0,
+            width: 8.0,
+            height: 8.0,
+        });
+        let adapter = SeriesMarkerRenderHitTest::new(render, 0.0).unwrap();
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let ctx = pane_context(&viewport, &layout, 100.0, 60.0);
+        let hit = adapter.hit_test_in_pane(&ctx).unwrap();
+        assert!(matches!(hit.kind, HitKind::SeriesMarker { .. }));
+        assert_eq!(hit.distance, 0.0);
+    }
+
+    #[test]
+    fn tolerance_boundary_uses_distance_to_square_geometry() {
+        let adapter =
+            SeriesMarkerRenderHitTest::new(marker(SeriesMarkerShape::Square), 1.0).unwrap();
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let boundary = pane_context(&viewport, &layout, 106.0, 60.0);
+        assert_eq!(adapter.hit_test_in_pane(&boundary).unwrap().distance, 1.0);
+        let outside = pane_context(&viewport, &layout, 106.01, 60.0);
+        assert!(adapter.hit_test_in_pane(&outside).is_none());
+    }
+
+    #[test]
+    fn invalid_geometry_and_tolerance_are_rejected_without_panics() {
+        let render = marker(SeriesMarkerShape::Circle);
+        assert!(SeriesMarkerRenderHitTest::new(render.clone(), f64::NAN).is_none());
+        assert!(SeriesMarkerRenderHitTest::new(render.clone(), -1.0).is_none());
+        let mut invalid = render.clone();
+        invalid.price = f64::INFINITY;
+        assert!(SeriesMarkerRenderHitTest::new(invalid, 1.0).is_none());
+        let mut invalid_arrow = marker(SeriesMarkerShape::ArrowUp);
+        invalid_arrow.arrow_base_width = None;
+        assert!(SeriesMarkerRenderHitTest::new(invalid_arrow, 1.0).is_none());
+        let mut invalid_text = render;
+        invalid_text.glyph_size = 0.0;
+        invalid_text.shape_size = 0.0;
+        invalid_text.text_layout = Some(SeriesMarkerTextRender {
+            content: "bad".to_owned(),
+            x: f32::NAN,
+            y: 10.0,
+            width: 20.0,
+            height: 10.0,
+        });
+        assert!(SeriesMarkerRenderHitTest::new(invalid_text, 1.0).is_none());
+
+        let mut orphan_text = marker(SeriesMarkerShape::Circle);
+        orphan_text.glyph_size = 0.0;
+        orphan_text.shape_size = 0.0;
+        orphan_text.text_layout = Some(SeriesMarkerTextRender {
+            content: "orphan".to_owned(),
+            x: 90.0,
+            y: 60.0,
+            width: 20.0,
+            height: 10.0,
+        });
+        assert!(SeriesMarkerRenderHitTest::new(orphan_text, 1.0).is_none());
+    }
+
+    #[test]
+    fn pane_scoping_rejects_hits_outside_the_owning_pane() {
+        use crate::pane::{PaneCollection, PaneId};
+        let mut panes = PaneCollection::new();
+        let other = PaneId::new(9);
+        panes.add_pane(other, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes(640.0, 480.0, panes.panes());
+        let viewport = viewport();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary = layout.pane_rect(other).unwrap();
+        let mut render = marker(SeriesMarkerShape::Circle);
+        render.pane_id = PaneId::PRIMARY;
+        render.x = (primary.left + primary.width() / 2.0) as f32;
+        render.glyph_y = (primary.bottom - 1.0) as f32;
+        let adapter = SeriesMarkerRenderHitTest::new(render, 20.0).unwrap();
+        let adjacent_context = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            other,
+            secondary.left + secondary.width() / 2.0,
+            secondary.top + 1.0,
+            10,
+        )
+        .unwrap();
+        assert!(adapter.hit_test_in_pane(&adjacent_context).is_none());
+    }
+
+    #[test]
+    fn scene_candidates_follow_marker_layer_series_and_collection_paint_order() {
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let x = layout.plot.left + 100.0;
+        let y = layout.plot.top + 100.0;
+        let mut normal_back = marker(SeriesMarkerShape::Square);
+        normal_back.series_z_order = 0;
+        normal_back.collection_index = 0;
+        normal_back.x = x as f32;
+        normal_back.glyph_y = y as f32;
+        let mut same_series_back = normal_back.clone();
+        same_series_back.collection_index = 1;
+        same_series_back.marker_id = Some("same-series-back".to_owned());
+        let mut same_series_front = normal_back.clone();
+        same_series_front.collection_index = 3;
+        same_series_front.marker_id = Some("same-series-front".to_owned());
+        let mut normal_front = normal_back.clone();
+        normal_front.series_z_order = 1;
+        normal_front.marker_id = Some("normal-front".to_owned());
+        let mut above = normal_back.clone();
+        above.z_order = SeriesMarkerZOrder::AboveSeries;
+        above.marker_id = Some("above".to_owned());
+        let mut top = normal_back.clone();
+        top.z_order = SeriesMarkerZOrder::Top;
+        top.marker_id = Some("top".to_owned());
+        let layer = RenderLayer {
+            series_markers: vec![
+                top,
+                normal_front,
+                above,
+                same_series_front,
+                same_series_back,
+                normal_back,
+            ],
+            ..RenderLayer::default()
+        };
+        let candidates = SceneSeriesMarkerHitTestCandidates::new(&layer, 0.0).unwrap();
+        let ctx = pane_context(&viewport, &layout, x, y);
+        let hits = candidates.hit_test_all(&ctx);
+        let ids = hits
+            .iter()
+            .map(|(_, hit)| match &hit.kind {
+                HitKind::SeriesMarker { marker_id, .. } => marker_id.as_deref().unwrap(),
+                _ => panic!("unexpected hit kind"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            vec![
+                "top",
+                "above",
+                "normal-front",
+                "same-series-front",
+                "same-series-back",
+                "entry-7"
+            ]
+        );
+        let nearest = candidates.hit_test(&ctx).unwrap();
+        assert!(
+            matches!(nearest.hit.kind, HitKind::SeriesMarker { marker_id: Some(ref id), .. } if id == "top")
+        );
+    }
+
+    #[test]
+    fn scene_candidates_preserve_marker_identity_and_skip_invalid_entries() {
+        let mut good = marker(SeriesMarkerShape::Circle);
+        good.collection_index = 8;
+        good.logical_index = 42;
+        let mut bad = marker(SeriesMarkerShape::Circle);
+        bad.shape_size = f32::NAN;
+        let layer = RenderLayer {
+            series_markers: vec![good, bad],
+            ..RenderLayer::default()
+        };
+        let candidates = SceneSeriesMarkerHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert_eq!(candidates.len(), 1);
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let ctx = pane_context(&viewport, &layout, 100.0, 60.0);
+        let hit = candidates.hit_test(&ctx).unwrap().hit;
+        match hit.kind {
+            HitKind::SeriesMarker {
+                series_id,
+                marker_id,
+                collection_index,
+                timestamp_ms,
+                logical_index,
+            } => {
+                assert_eq!(series_id, SeriesId::new(7));
+                assert_eq!(marker_id.as_deref(), Some("entry-7"));
+                assert_eq!(collection_index, 8);
+                assert_eq!(timestamp_ms, 1_700_000_000_000);
+                assert_eq!(logical_index, 42);
+            }
+            _ => panic!("expected series marker hit"),
+        }
+        assert_eq!(hit.data_point.index, 42.0);
+        assert_eq!(hit.data_point.price, 42.5);
+    }
+
+    #[test]
+    fn clipped_circle_and_arrow_head_use_visible_pane_geometry() {
+        let clip = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let (circle_distance, circle_point) =
+            clipped_circle_distance(-2.0, 5.0, 4.0, 0.1, 0.5, clip).unwrap();
+        assert!(circle_point.x >= clip.left && circle_point.x <= clip.right);
+        assert!(circle_point.y >= clip.top && circle_point.y <= clip.bottom);
+        assert!((circle_distance - 1.039).abs() < 0.01);
+
+        let triangle = [
+            ScreenPoint { x: -5.0, y: 5.0 },
+            ScreenPoint { x: 5.0, y: 0.0 },
+            ScreenPoint { x: 5.0, y: 10.0 },
+        ];
+        let clipped = clip_polygon_to_rect(&triangle, clip);
+        assert!(clipped.len() >= 3);
+        assert!(clipped.iter().all(|point| {
+            point.x >= clip.left
+                && point.x <= clip.right
+                && point.y >= clip.top
+                && point.y <= clip.bottom
+        }));
+        let (inside_distance, _) = polygon_distance(&clipped, 0.1, 5.0);
+        assert_eq!(inside_distance, 0.0);
+        let (outside_distance, closest) = polygon_distance(&clipped, -1.0, 5.0);
+        assert!((outside_distance - 1.0).abs() < 1e-9);
+        assert_eq!(closest.x, 0.0);
     }
 }
