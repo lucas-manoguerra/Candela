@@ -28,7 +28,7 @@ The reusable transport and market-data types live in `support/`; toolkit project
 | Toolkit | Project | Local launch |
 | --- | --- | --- |
 | egui / eframe | [`egui/`](egui/) | `cargo run --manifest-path examples/egui/Cargo.toml` |
-| iced | planned | — |
+| iced | [`iced/`](iced/) | `cargo run --manifest-path examples/iced/Cargo.toml` |
 | GTK4 | planned | — |
 | Relm4 | planned | — |
 | Slint | planned | — |
@@ -40,7 +40,9 @@ From a clean machine with Rust installed, run and launch the egui project withou
 - **macOS / Linux:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example && candela-egui-example`
 - **PowerShell:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example; if ($LASTEXITCODE -eq 0) { candela-egui-example }`
 
-The local path above builds and launches directly from the checkout. The remote one-liner will become usable once this example branch is merged into the default branch.
+The Iced project uses the same pattern with the package and binary name `candela-iced-example`.
+
+Local commands build and launch directly from the checkout. Each remote one-liner becomes usable after its corresponding example PR is merged into the default branch.
 
 ## Platform prerequisites
 
