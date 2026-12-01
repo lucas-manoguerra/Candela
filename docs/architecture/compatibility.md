@@ -16,7 +16,7 @@ Parity work is tracked through GitHub issues labeled parity and the project road
 
 ## Known boundaries
 
-The current implementation has a native model, renderer-neutral scene and geometry contracts, multi-axis layout with independent render bundles for each visible axis, independent default and overlay viewport state, scale-specific interaction routing, and calendar-aware weighted time-axis tick selection over the shared logical time scale. It does not yet provide complete overlay-scale series composition, adaptive logarithmic formula lifecycle, full time-scale label measurement and edge behavior, multiple panes, or the full crosshair and marker semantics of the reference library.
+The current implementation has a native model, renderer-neutral scene and geometry contracts, multi-axis layout with independent render bundles for each visible axis, independent default and overlay viewport state, scale-specific interaction routing, and calendar-aware weighted time-axis tick selection over the shared logical time scale. Candlestick series are composed independently through their assigned default or overlay transforms, including sparse shared-time indices and linear, logarithmic, percentage, and inverted modes. Independent histogram series composition and baseline/panel behavior remain incomplete, as do adaptive logarithmic formula lifecycle, full time-scale label measurement and edge behavior, multiple panes, and the full crosshair and marker semantics of the reference library.
 
 The public library is intentionally renderer-neutral. A complete application renderer is a separate integration concern and is not implied by core model parity.
 

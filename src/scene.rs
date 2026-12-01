@@ -2457,6 +2457,114 @@ mod model_scene_tests {
     }
 
     #[test]
+    fn assigned_series_rendering_respects_log_percentage_and_inverted_transforms() {
+        use crate::price_scale::{PriceScale, PriceScaleId};
+        let primary_id = SeriesId::new(7_001);
+        let secondary_id = SeriesId::new(7_002);
+        let histogram_id = SeriesId::new(7_003);
+        let scale_id = PriceScaleId::new(7_004);
+        let times = [
+            TimePoint::new(0, 60_000, 60_000).unwrap(),
+            TimePoint::new(60_000, 120_000, 60_000).unwrap(),
+        ];
+        let mut primary = CandlestickSeries::new(primary_id);
+        primary
+            .replace_all([
+                CandlestickPoint::new(times[0], 90.0, 110.0, 85.0, 100.0).unwrap(),
+                CandlestickPoint::new(times[1], 100.0, 130.0, 95.0, 120.0).unwrap(),
+            ])
+            .unwrap();
+        let mut secondary = CandlestickSeries::new(secondary_id);
+        secondary
+            .replace_all([
+                CandlestickPoint::new(times[0], 900.0, 1_100.0, 850.0, 1_000.0).unwrap(),
+                CandlestickPoint::new(times[1], 1_000.0, 1_300.0, 950.0, 1_200.0).unwrap(),
+            ])
+            .unwrap();
+        let mut histogram = HistogramSeries::new(histogram_id);
+        histogram
+            .replace_all([
+                HistogramPoint::new(times[0], 400.0).unwrap(),
+                HistogramPoint::new(times[1], 500.0).unwrap(),
+            ])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(primary).unwrap();
+        model.add_series(secondary).unwrap();
+        model.add_histogram_series(histogram).unwrap();
+        model.add_price_scale(PriceScale::new(scale_id)).unwrap();
+        model
+            .assign_series_to_scale(secondary_id, scale_id)
+            .unwrap();
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(primary_id)
+                .update_auto_range(80.0, 140.0)
+        );
+        let viewport = model.overlay_vertical_viewport_mut(scale_id).unwrap();
+        viewport.set_percentage_base(1_000.0).unwrap();
+        viewport.set_scale_type(PriceScaleType::Percentage).unwrap();
+        assert!(viewport.update_auto_range(800.0, 1_400.0));
+        let config = ChartSceneConfig {
+            screen_width: 800.0,
+            screen_height: 500.0,
+            ..ChartSceneConfig::default()
+        };
+        let layout = ChartLayout::compute_with_price_axis_counts(800.0, 500.0, 0, 2);
+        let scene =
+            ChartScene::from_model(&model, primary_id, histogram_id, config.clone()).unwrap();
+        let percentage_layer = scene.build_series_layer(&layout);
+        let percentage_secondary = percentage_layer
+            .series
+            .iter()
+            .find(|layer| layer.series_id == secondary_id)
+            .unwrap();
+        assert_eq!(percentage_secondary.candles.len(), 2);
+        assert!(
+            percentage_secondary
+                .candles
+                .iter()
+                .all(|candle| candle.close_y.is_finite())
+        );
+        model
+            .overlay_vertical_viewport_mut(scale_id)
+            .unwrap()
+            .set_inverted(true);
+        let inverted_scene =
+            ChartScene::from_model(&model, primary_id, histogram_id, config.clone()).unwrap();
+        let inverted_layer = inverted_scene.build_series_layer(&layout);
+        let inverted_secondary = inverted_layer
+            .series
+            .iter()
+            .find(|layer| layer.series_id == secondary_id)
+            .unwrap();
+        assert!(inverted_secondary.candles[1].close_y > inverted_secondary.candles[0].close_y);
+        let viewport = model.overlay_vertical_viewport_mut(scale_id).unwrap();
+        viewport.set_inverted(false);
+        viewport
+            .set_scale_type(PriceScaleType::Logarithmic)
+            .unwrap();
+        assert!(viewport.update_auto_range(800.0, 1_400.0));
+        let logarithmic_scene =
+            ChartScene::from_model(&model, primary_id, histogram_id, config).unwrap();
+        let logarithmic_layer = logarithmic_scene.build_series_layer(&layout);
+        let logarithmic_secondary = logarithmic_layer
+            .series
+            .iter()
+            .find(|layer| layer.series_id == secondary_id)
+            .unwrap();
+        assert!(
+            logarithmic_secondary
+                .candles
+                .iter()
+                .all(|candle| candle.close_y.is_finite())
+        );
+        assert_ne!(
+            logarithmic_secondary.candles[0].close_y,
+            percentage_secondary.candles[0].close_y
+        );
+    }
+    #[test]
     fn scene_is_composed_from_native_model_series() {
         let candle_id = SeriesId::new(1);
         let volume_id = SeriesId::new(2);
