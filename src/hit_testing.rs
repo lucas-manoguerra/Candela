@@ -66,6 +66,41 @@ impl<'a> HitTestContext<'a> {
         self.is_inside_rect(self.layout.plot)
     }
 
+    /// Returns whether the pointer lies inside the dedicated volume panel.
+    pub fn is_inside_volume_panel(&self) -> bool {
+        self.is_inside_rect(self.layout.volume_panel)
+    }
+
+    /// Converts the pointer position into a logical index and normalized volume value.
+    ///
+    /// The volume value is mapped linearly from zero at the panel bottom to `max_volume`
+    /// at its top. Returns `None` for invalid scales, empty time scales, or pointers outside
+    /// the volume panel.
+    pub fn cursor_to_volume(&self, max_volume: f64) -> Option<DataPoint> {
+        let panel = self.layout.volume_panel;
+        if !max_volume.is_finite()
+            || max_volume <= 0.0
+            || self.candle_count == 0
+            || !self.is_inside_volume_panel()
+        {
+            return None;
+        }
+        let index = self
+            .viewport
+            .screen_to_logical(
+                self.screen_x - panel.left,
+                self.candle_count.checked_sub(1),
+                panel.width(),
+            )
+            .round()
+            .clamp(0.0, self.candle_count as f64 - 1.0);
+        let value = (panel.bottom - self.screen_y) / panel.height() * max_volume;
+        Some(DataPoint {
+            index,
+            price: value,
+        })
+    }
+
     /// Converts the pointer position into a logical index and market price.
     pub fn cursor_to_data(&self) -> Option<DataPoint> {
         self.cursor_to_data_in_rect(self.layout.plot)
@@ -437,8 +472,9 @@ mod context_tests {
 pub mod hit_tester;
 pub mod r#trait;
 pub use hit_tester::{
-    CandleHitTest, CandleRenderHitTest, HistogramRenderHitTest, HitTesterResult, hit_test_all,
-    hit_test_all_in_pane, hit_test_objects, hit_test_objects_in_pane,
+    CandleHitTest, CandleRenderHitTest, HistogramRenderHitTest, HitTesterResult,
+    VolumeRenderHitTest, hit_test_all, hit_test_all_in_pane, hit_test_objects,
+    hit_test_objects_in_pane, hit_test_volume_objects,
 };
 pub use r#trait::HitTestable;
 
