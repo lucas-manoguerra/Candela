@@ -432,8 +432,8 @@ mod context_tests {
 pub mod hit_tester;
 pub mod r#trait;
 pub use hit_tester::{
-    CandleHitTest, HitTesterResult, hit_test_all, hit_test_all_in_pane, hit_test_objects,
-    hit_test_objects_in_pane,
+    CandleHitTest, CandleRenderHitTest, HitTesterResult, hit_test_all, hit_test_all_in_pane,
+    hit_test_objects, hit_test_objects_in_pane,
 };
 pub use r#trait::HitTestable;
 
