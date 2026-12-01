@@ -16,10 +16,7 @@ use candela_example_support::{
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use tokio::{
-    runtime::Runtime,
-    sync::mpsc::{UnboundedReceiver, UnboundedSender},
-};
+use tokio::{runtime::Runtime, sync::mpsc::UnboundedReceiver};
 
 const SYMBOLS: [&str; 5] = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
 
@@ -29,8 +26,6 @@ const VOLUME_SERIES: SeriesId = SeriesId::new(2);
 
 struct TradingExample {
     runtime: Runtime,
-
-    sender: UnboundedSender<MarketEvent>,
 
     receiver: UnboundedReceiver<MarketEvent>,
 
@@ -55,7 +50,7 @@ impl TradingExample {
     fn new() -> Self {
         let runtime = Runtime::new().expect("create Tokio runtime");
 
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (_sender, receiver) = tokio::sync::mpsc::unbounded_channel();
 
         let mut model = ChartModel::new();
         model
@@ -69,8 +64,6 @@ impl TradingExample {
 
         let mut app = Self {
             runtime,
-
-            sender,
 
             receiver,
 
@@ -101,8 +94,13 @@ impl TradingExample {
             task.abort();
         }
 
-        self.candles.clear();
+        // Give each feed its own channel so late events from an aborted task cannot
+        // contaminate the newly selected symbol/timeframe.
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.receiver = receiver;
 
+        self.candles.clear();
+        self.model.reset_viewports();
         self.needs_fit_content = true;
 
         self.status = format!("Loading {} | {}...", self.symbol, self.interval);
@@ -110,7 +108,7 @@ impl TradingExample {
         self.feed_task = Some(self.runtime.spawn(run_market_feed(
             self.symbol.clone(),
             self.interval,
-            self.sender.clone(),
+            sender,
         )));
     }
 

@@ -280,6 +280,18 @@ async fn send_history_snapshot(
         .map_err(|_| "market feed receiver closed".to_owned())
 }
 
+fn spawn_history_snapshot(
+    client: &Client,
+    symbol: &str,
+    interval: Interval,
+    sender: &UnboundedSender<MarketEvent>,
+) -> tokio::task::JoinHandle<Result<(), String>> {
+    let client = client.clone();
+    let symbol = symbol.to_owned();
+    let sender = sender.clone();
+    tokio::spawn(async move { send_history_snapshot(&client, &symbol, interval, &sender).await })
+}
+
 fn retry_schedule(current_seconds: u64, connected_for: Duration) -> (u64, u64) {
     if connected_for >= Duration::from_secs(30) {
         (1, 1)
@@ -313,80 +325,75 @@ pub async fn run_market_feed(
         let mut connected_for = Duration::ZERO;
         match connect_async(&stream_url).await {
             Ok((socket, _)) => {
-                let mut last_backfill_attempt = Instant::now();
-                if backfill_on_reconnect {
-                    match send_history_snapshot(&client, &symbol, interval, &sender).await {
-                        Ok(()) => backfill_on_reconnect = false,
-                        Err(error) => {
-                            if sender.is_closed() {
-                                return;
-                            }
-                            let _ = sender.send(MarketEvent::Error(format!(
-                                "reconnect history refresh failed: {error}"
-                            )));
-                        }
-                    }
-                }
-                if !backfill_on_reconnect {
-                    let _ =
-                        sender.send(MarketEvent::Status(format!("Live | {symbol} | {interval}")));
-                }
-
+                let mut next_backfill_attempt = Instant::now() + Duration::from_secs(10);
+                let mut history_task =
+                    Some(spawn_history_snapshot(&client, &symbol, interval, &sender));
                 let stream_started_at = Instant::now();
                 let (_, mut stream) = socket.split();
                 loop {
                     if sender.is_closed() {
                         return;
                     }
-                    if backfill_on_reconnect
-                        && last_backfill_attempt.elapsed() >= Duration::from_secs(10)
-                    {
-                        last_backfill_attempt = Instant::now();
-                        match send_history_snapshot(&client, &symbol, interval, &sender).await {
-                            Ok(()) => {
-                                backfill_on_reconnect = false;
-                                let _ = sender.send(MarketEvent::Status(format!(
-                                    "Live | {symbol} | {interval}"
-                                )));
-                            }
-                            Err(error) => {
-                                if sender.is_closed() {
-                                    return;
+                    tokio::select! {
+                        result = async {
+                            history_task.as_mut().expect("history task is present").await
+                        }, if history_task.is_some() => {
+                            history_task = None;
+                            match result {
+                                Ok(Ok(())) => {
+                                    backfill_on_reconnect = false;
+                                    let _ = sender.send(MarketEvent::Status(format!(
+                                        "Live | {symbol} | {interval}"
+                                    )));
                                 }
-                                let _ = sender.send(MarketEvent::Error(format!(
-                                    "reconnect history refresh failed: {error}"
-                                )));
-                            }
-                        }
-                    }
-                    let message =
-                        match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
-                            Ok(Some(message)) => message,
-                            Ok(None) => break,
-                            Err(_) => continue,
-                        };
-                    match message {
-                        Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
-                            match parse_stream_message(text.as_ref()) {
-                                Ok(candle) => {
-                                    if sender.send(MarketEvent::Update(candle)).is_err() {
-                                        return;
-                                    }
+                                Ok(Err(error)) => {
+                                    if sender.is_closed() { return; }
+                                    let _ = sender.send(MarketEvent::Error(format!(
+                                        "history refresh failed: {error}"
+                                    )));
+                                    backfill_on_reconnect = true;
                                 }
                                 Err(error) => {
                                     let _ = sender.send(MarketEvent::Error(format!(
-                                        "invalid stream event: {error}"
+                                        "history refresh task failed: {error}"
                                     )));
+                                    backfill_on_reconnect = true;
                                 }
                             }
+                            // Schedule the next retry from completion, never from request start.
+                            next_backfill_attempt = Instant::now() + Duration::from_secs(10);
                         }
-                        Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => break,
-                        Err(error) => {
-                            let _ = sender
-                                .send(MarketEvent::Status(format!("Stream interrupted: {error}")));
-                            break;
+                        _ = tokio::time::sleep_until(next_backfill_attempt),
+                            if backfill_on_reconnect && history_task.is_none() => {
+                            history_task = Some(spawn_history_snapshot(&client, &symbol, interval, &sender));
                         }
-                        _ => {}
+                        message = stream.next() => {
+                            let Some(message) = message else { break; };
+                            match message {
+                                Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
+                                    match parse_stream_message(text.as_ref()) {
+                                        Ok(candle) => {
+                                            if sender.send(MarketEvent::Update(candle)).is_err() {
+                                                return;
+                                            }
+                                        }
+                                        Err(error) => {
+                                            let _ = sender.send(MarketEvent::Error(format!(
+                                                "invalid stream event: {error}"
+                                            )));
+                                        }
+                                    }
+                                }
+                                Ok(tokio_tungstenite::tungstenite::Message::Close(_)) => break,
+                                Err(error) => {
+                                    let _ = sender.send(MarketEvent::Status(format!(
+                                        "Stream interrupted: {error}"
+                                    )));
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
                 connected_for = stream_started_at.elapsed();
