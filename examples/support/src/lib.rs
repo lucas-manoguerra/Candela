@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use candela_chart::{histogram::HistogramPoint, series::CandlestickPoint, time_point::TimePoint};
 use futures_util::StreamExt;
 use reqwest::Client;
@@ -100,6 +102,20 @@ impl MarketCandle {
         let volume = HistogramPoint::new(time, self.volume).ok()?;
         Some((candle, volume))
     }
+}
+
+/// Merges a REST history snapshot with locally held candles, de-duplicates timestamps,
+/// sorts by open time, and keeps the newest 500 candles.
+pub fn merge_history(existing: &mut Vec<MarketCandle>, incoming: Vec<MarketCandle>) {
+    let mut by_open_time = BTreeMap::new();
+    for candle in existing.drain(..) {
+        by_open_time.insert(candle.open_time_ms, candle);
+    }
+    for candle in incoming {
+        by_open_time.insert(candle.open_time_ms, candle);
+    }
+    let skip = by_open_time.len().saturating_sub(500);
+    *existing = by_open_time.into_values().skip(skip).collect();
 }
 
 #[derive(Debug, Clone)]
@@ -306,7 +322,6 @@ pub async fn run_market_feed(
         let mut connected_for = Duration::ZERO;
         match connect_async(&stream_url).await {
             Ok((socket, _)) => {
-                let _ = sender.send(MarketEvent::Status(format!("Live | {symbol} | {interval}")));
                 let mut last_backfill_attempt = Instant::now();
                 if backfill_on_reconnect {
                     match send_history_snapshot(&client, &symbol, interval, &sender).await {
@@ -321,6 +336,10 @@ pub async fn run_market_feed(
                         }
                     }
                 }
+                if !backfill_on_reconnect {
+                    let _ =
+                        sender.send(MarketEvent::Status(format!("Live | {symbol} | {interval}")));
+                }
 
                 let stream_started_at = Instant::now();
                 let (_, mut stream) = socket.split();
@@ -333,7 +352,12 @@ pub async fn run_market_feed(
                     {
                         last_backfill_attempt = Instant::now();
                         match send_history_snapshot(&client, &symbol, interval, &sender).await {
-                            Ok(()) => backfill_on_reconnect = false,
+                            Ok(()) => {
+                                backfill_on_reconnect = false;
+                                let _ = sender.send(MarketEvent::Status(format!(
+                                    "Live | {symbol} | {interval}"
+                                )));
+                            }
                             Err(error) => {
                                 if sender.is_closed() {
                                     return;
@@ -405,6 +429,57 @@ pub async fn run_market_feed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_candle(open_time_ms: i64, close: f64) -> MarketCandle {
+        MarketCandle {
+            open_time_ms,
+            close_time_ms: open_time_ms + 59_999,
+            open: close,
+            high: close + 1.0,
+            low: close - 1.0,
+            close,
+            volume: 1.0,
+        }
+    }
+
+    #[test]
+    fn history_merge_fills_gaps_and_prefers_refreshed_duplicates() {
+        let mut existing = vec![
+            test_candle(1, 10.0),
+            test_candle(2, 20.0),
+            test_candle(4, 40.0),
+        ];
+        merge_history(
+            &mut existing,
+            vec![
+                test_candle(2, 22.0),
+                test_candle(3, 30.0),
+                test_candle(5, 50.0),
+            ],
+        );
+        assert_eq!(
+            existing
+                .iter()
+                .map(|candle| candle.open_time_ms)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert_eq!(existing[1].close, 22.0);
+    }
+
+    #[test]
+    fn history_merge_keeps_only_the_newest_500_candles() {
+        let mut existing = (0..400)
+            .map(|time| test_candle(time, time as f64))
+            .collect();
+        let incoming = (300..800)
+            .map(|time| test_candle(time, time as f64))
+            .collect();
+        merge_history(&mut existing, incoming);
+        assert_eq!(existing.len(), 500);
+        assert_eq!(existing.first().unwrap().open_time_ms, 300);
+        assert_eq!(existing.last().unwrap().open_time_ms, 799);
+    }
 
     #[test]
     fn short_lived_connections_keep_exponential_backoff() {

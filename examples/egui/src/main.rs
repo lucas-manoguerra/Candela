@@ -6,7 +6,9 @@ use candela_chart::{
     series::{CandlestickSeries, SeriesId},
 };
 
-use candela_example_support::{Interval, MarketCandle, MarketEvent, run_market_feed};
+use candela_example_support::{
+    Interval, MarketCandle, MarketEvent, merge_history, run_market_feed,
+};
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -88,7 +90,7 @@ impl TradingExample {
         while let Ok(event) = self.receiver.try_recv() {
             match event {
                 MarketEvent::Historical(candles) => {
-                    self.candles = candles;
+                    merge_history(&mut self.candles, candles);
 
                     self.status =
                         format!("{} candles | waiting for live stream", self.candles.len());

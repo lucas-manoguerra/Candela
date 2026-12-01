@@ -19,7 +19,7 @@ Every desktop example uses the same initial defaults and layout:
 - **Main area:** Candela candlestick chart with volume bars and price/time axes.
 - **Top toolbar:** symbol and timeframe selectors plus connection status.
 - **Right sidebar:** initially empty, at least 60 px wide.
-- **Market data:** 500 historical klines from Binance public REST, followed by public WebSocket kline updates. Recent history is refreshed after reconnects. No API key is required.
+- **Market data:** 500 historical klines from Binance public REST, followed by public WebSocket kline updates. Recent history is merged after reconnects, filling gaps and de-duplicating timestamps. No API key is required.
 
 The reusable transport and market-data types live in `support/`; toolkit projects should not reimplement Binance parsing or reconnect behavior.
 
