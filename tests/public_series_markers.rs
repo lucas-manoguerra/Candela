@@ -6,8 +6,8 @@ use candela_chart::scene::{ChartScene, ChartSceneConfig, SeriesMarkerRender};
 use candela_chart::series::{CandlestickPoint, CandlestickSeries, SeriesId};
 use candela_chart::time_point::TimePoint;
 use candela_chart::{
-    ChartModel, SeriesMarker, SeriesMarkerPosition, SeriesMarkerShape, SeriesMarkerZOrder,
-    SeriesMarkersOptions,
+    ChartModel, SeriesMarker, SeriesMarkerPosition, SeriesMarkerShape, SeriesMarkerTextMetrics,
+    SeriesMarkerZOrder, SeriesMarkersOptions,
 };
 #[test]
 fn public_series_marker_api_supports_per_series_replace_options_and_detach() {
@@ -107,7 +107,8 @@ fn public_scene_api_exposes_renderer_neutral_series_marker_anchors() {
                 None,
             )
             .unwrap()
-            .with_id("public-anchor")],
+            .with_id("public-anchor")
+            .with_text("Entry")],
         )
         .unwrap();
 
@@ -120,5 +121,21 @@ fn public_scene_api_exposes_renderer_neutral_series_marker_anchors() {
     assert_eq!(marker.marker_id.as_deref(), Some("public-anchor"));
     assert_eq!(marker.position, SeriesMarkerPosition::InBar);
     assert_eq!(marker.price, 12.0);
+    assert_eq!(marker.shape_size, 23.0);
+    assert_eq!(marker.glyph_y, marker.y);
     assert!(marker.x.is_finite() && marker.y.is_finite());
+
+    let measured = scene.build_series_marker_layer_with_text_metrics(
+        &ChartLayout::compute(640.0, 480.0),
+        |_| SeriesMarkerTextMetrics {
+            width: 32.0,
+            height: 12.0,
+        },
+    );
+    let measured_marker = measured.first().unwrap();
+    let label = measured_marker.text_layout.as_ref().unwrap();
+    assert_eq!(label.content, "Entry");
+    assert_eq!(label.width, 32.0);
+    assert_eq!(label.height, 12.0);
+    assert_eq!(label.x, measured_marker.x - 16.0);
 }
