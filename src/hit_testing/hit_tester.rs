@@ -6,6 +6,7 @@ use super::{HitTestContext, PaneHitTestContext, PaneHitTestObject};
 use crate::coordinates::{DataPoint, ScreenPoint};
 use crate::layout::Rect;
 use crate::pane::PaneId;
+use crate::price_scale::PriceScaleSide;
 use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
 use crate::scene::{CurrentPriceMarker, HistogramRenderLayer, RenderLayer, SeriesRenderLayer};
 
@@ -615,6 +616,237 @@ impl ScenePriceLineHitTestCandidates {
     }
 }
 
+/// Hit-test adapter for a rendered current-price badge in a visible price-axis gutter.
+#[derive(Debug, Clone)]
+pub struct PriceAxisMarkerRenderHitTest {
+    marker: CurrentPriceMarker,
+    side: PriceScaleSide,
+    tolerance: f64,
+}
+
+impl PriceAxisMarkerRenderHitTest {
+    /// Creates an axis-badge hit tester from rendered marker geometry and pixel tolerance.
+    ///
+    /// Overlay scales have no visible axis badge and are rejected. Invalid badge geometry is
+    /// skipped during scene candidate construction.
+    pub fn new(marker: CurrentPriceMarker, side: PriceScaleSide, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite()
+            || tolerance < 0.0
+            || side == PriceScaleSide::Overlay
+            || marker.axis_on_left != (side == PriceScaleSide::Left)
+        {
+            return None;
+        }
+        let adapter = Self {
+            marker,
+            side,
+            tolerance,
+        };
+        adapter.badge_rect()?;
+        Some(adapter)
+    }
+
+    /// Returns the rendered current-price marker used by this adapter.
+    pub fn marker(&self) -> &CurrentPriceMarker {
+        &self.marker
+    }
+
+    /// Returns the visible side that owns the badge.
+    pub fn side(&self) -> PriceScaleSide {
+        self.side
+    }
+
+    /// Returns the pointer tolerance in screen pixels.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    fn badge_rect(&self) -> Option<HitRect> {
+        HitRect::new(
+            f64::from(self.marker.axis_marker_left),
+            f64::from(self.marker.axis_marker_top),
+            f64::from(self.marker.axis_marker_right),
+            f64::from(self.marker.axis_marker_bottom),
+        )
+    }
+
+    fn hit_test_in_layout(
+        &self,
+        screen_x: f64,
+        screen_y: f64,
+        pane_id: PaneId,
+        viewport: &crate::scene::ChartViewportSnapshot,
+        layout: &crate::layout::ChartLayout,
+        candle_count: usize,
+    ) -> Option<HitResult> {
+        if candle_count == 0
+            || !screen_x.is_finite()
+            || !screen_y.is_finite()
+            || !self.marker.price.is_finite()
+        {
+            return None;
+        }
+        let pane = layout.pane_rect(pane_id)?;
+        let axis_rects = match self.side {
+            PriceScaleSide::Left => &layout.left_price_axes,
+            PriceScaleSide::Right => &layout.right_price_axes,
+            PriceScaleSide::Overlay => return None,
+        };
+        let badge = self.badge_rect()?;
+        let axis_clip = axis_rects
+            .iter()
+            .filter_map(|rect| {
+                let clipped = Rect::new(
+                    rect.left,
+                    rect.top.max(pane.top),
+                    rect.right,
+                    rect.bottom.min(pane.bottom),
+                );
+                if clipped.is_valid() {
+                    Some(clipped)
+                } else {
+                    None
+                }
+            })
+            .find_map(|rect| badge.intersection(rect))?;
+        let (distance, screen_point) = axis_clip.distance_to(screen_x, screen_y);
+        if distance > self.tolerance {
+            return None;
+        }
+        let plot_x = screen_x.clamp(pane.left, pane.right);
+        let index = viewport
+            .screen_to_logical(
+                plot_x - pane.left,
+                candle_count.checked_sub(1),
+                pane.width(),
+            )
+            .round()
+            .clamp(0.0, candle_count as f64 - 1.0);
+        Some(HitResult {
+            kind: HitKind::AxisLabel {
+                axis: super::HitAxis::Price,
+                label: self.marker.label.clone(),
+            },
+            screen_point,
+            data_point: DataPoint {
+                index,
+                price: self.marker.price,
+            },
+            distance,
+        })
+    }
+}
+
+impl HitTestable for PriceAxisMarkerRenderHitTest {
+    fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        self.hit_test_in_layout(
+            ctx.screen_x,
+            ctx.screen_y,
+            PaneId::PRIMARY,
+            ctx.viewport,
+            ctx.layout,
+            ctx.candle_count,
+        )
+    }
+
+    fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        let legacy = ctx.hit_test_context();
+        self.hit_test_in_layout(
+            legacy.screen_x,
+            legacy.screen_y,
+            ctx.pane_id(),
+            legacy.viewport,
+            legacy.layout,
+            legacy.candle_count,
+        )
+    }
+}
+
+/// Pane-scoped current-price axis-badge candidates composed from a renderer-neutral render layer.
+pub struct ScenePriceAxisMarkerHitTestCandidates {
+    objects: Vec<PaneHitTestObject<PriceAxisMarkerRenderHitTest>>,
+}
+
+impl ScenePriceAxisMarkerHitTestCandidates {
+    /// Builds visible price-axis badge candidates from per-axis markers.
+    ///
+    /// The legacy primary marker uses its `axis_on_left` flag when no per-axis
+    /// render layers are present. Invalid geometry and overlay scales are ignored.
+    pub fn new(layer: &RenderLayer, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        let mut objects = Vec::new();
+        if layer.price_axes.is_empty() {
+            if let Some(marker) = layer.current_price_marker.as_ref()
+                && let Some(adapter) = PriceAxisMarkerRenderHitTest::new(
+                    marker.clone(),
+                    if marker.axis_on_left {
+                        PriceScaleSide::Left
+                    } else {
+                        PriceScaleSide::Right
+                    },
+                    tolerance,
+                )
+            {
+                objects.push(PaneHitTestObject::new(PaneId::PRIMARY, adapter));
+            }
+        } else {
+            for axis in &layer.price_axes {
+                let Some(marker) = axis.current_price_marker.as_ref() else {
+                    continue;
+                };
+                let Some(adapter) =
+                    PriceAxisMarkerRenderHitTest::new(marker.clone(), axis.side, tolerance)
+                else {
+                    continue;
+                };
+                objects.push(PaneHitTestObject::new(axis.pane_id, adapter));
+            }
+        }
+        Some(Self { objects })
+    }
+
+    /// Returns the number of valid visible axis badges represented by these candidates.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Returns whether no visible axis badges were found.
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// Returns the nearest axis-badge hit in the selected pane, including gutter coordinates.
+    pub fn hit_test(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        select_best_hit(
+            self.objects
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, object)| object.pane_id() == ctx.pane_id())
+                .map(|(index, object)| (index, object.object())),
+            |object| object.hit_test_in_pane(ctx),
+        )
+        .map(|result| result.hit)
+    }
+
+    /// Returns all matching axis badges in front-to-back order, including gutter coordinates.
+    pub fn hit_test_all(&self, ctx: &PaneHitTestContext<'_>) -> Vec<HitResult> {
+        collect_hits(
+            self.objects
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, object)| object.pane_id() == ctx.pane_id())
+                .map(|(index, object)| (index, object.object())),
+            |object| object.hit_test_in_pane(ctx),
+        )
+        .into_iter()
+        .map(|(_, hit)| hit)
+        .collect()
+    }
+}
 enum SceneSeriesLayerRef<'a> {
     Candlestick(&'a SeriesRenderLayer),
     Histogram(&'a HistogramRenderLayer),
@@ -2395,5 +2627,266 @@ mod rendered_histogram_tests {
                 .hit_test_in_pane(&context)
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod scene_price_axis_marker_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::pane::PaneCollection;
+    use crate::scene::{ChartViewportSnapshot, PriceAxisRender};
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn setup() -> (ChartLayout, ChartViewportSnapshot) {
+        let panes = PaneCollection::new();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            1_920.0,
+            1_080.0,
+            1,
+            1,
+            panes.panes(),
+        );
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        (
+            layout,
+            ChartViewportSnapshot::new(HorizontalViewport::new(), vertical),
+        )
+    }
+
+    fn marker(price: f64, rect: Rect, label: &str, left: bool) -> CurrentPriceMarker {
+        let y = rect.top + rect.height() / 2.0;
+        CurrentPriceMarker {
+            price,
+            y: y as f32,
+            line_start_x: 0.0,
+            line_end_x: 1.0,
+            axis_marker_left: (rect.left + 3.0) as f32,
+            axis_marker_right: (rect.right - 3.0) as f32,
+            axis_marker_top: (y - 9.0) as f32,
+            axis_marker_bottom: (y + 9.0) as f32,
+            axis_on_left: left,
+            label: label.to_owned(),
+            color: crate::rendering::RenderColor::GREEN,
+            line_color: crate::rendering::RenderColor::GREEN,
+            line_width: 1.0,
+            marker_corner_radius: 2,
+            label_font_size: 12.0,
+            label_color: crate::rendering::RenderColor::rgba(255, 255, 255, 255),
+        }
+    }
+
+    fn axis(side: PriceScaleSide, marker: CurrentPriceMarker) -> PriceAxisRender {
+        PriceAxisRender {
+            series_id: crate::series::SeriesId::new(1),
+            pane_id: PaneId::PRIMARY,
+            scale_id: None,
+            side,
+            labels: Vec::new(),
+            tick_values: Vec::new(),
+            tick_marks: Vec::new(),
+            current_price_marker: Some(marker),
+        }
+    }
+
+    #[test]
+    fn scene_axis_badges_hit_in_their_gutters_and_clamp_logical_index_to_plot_edge() {
+        let (layout, viewport) = setup();
+        let pane = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let left_axis = layout.left_price_axes[0];
+        let right_axis = layout.right_price_axes[0];
+        let layer = RenderLayer {
+            price_axes: vec![
+                axis(
+                    PriceScaleSide::Left,
+                    marker(101.0, left_axis, "101.00", true),
+                ),
+                axis(
+                    PriceScaleSide::Right,
+                    marker(202.0, right_axis, "202.00", false),
+                ),
+            ],
+            ..RenderLayer::default()
+        };
+        let candidates = ScenePriceAxisMarkerHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert_eq!(candidates.len(), 2);
+
+        let left_x = (left_axis.left + left_axis.right) / 2.0;
+        let right_x = (right_axis.left + right_axis.right) / 2.0;
+        let y = pane.top + pane.height() / 2.0;
+        let left_ctx =
+            HitTestContext::new_for_pane(&viewport, &layout, PaneId::PRIMARY, left_x, y, 100)
+                .unwrap();
+        let left_hit = candidates.hit_test(&left_ctx).unwrap();
+        assert_eq!(
+            left_hit.kind,
+            HitKind::AxisLabel {
+                axis: super::super::HitAxis::Price,
+                label: "101.00".to_owned(),
+            }
+        );
+        assert_eq!(left_hit.data_point.price, 101.0);
+        let expected_left = viewport
+            .screen_to_logical(0.0, Some(99), pane.width())
+            .round()
+            .clamp(0.0, 99.0);
+        assert_eq!(left_hit.data_point.index, expected_left);
+
+        let right_ctx =
+            HitTestContext::new_for_pane(&viewport, &layout, PaneId::PRIMARY, right_x, y, 100)
+                .unwrap();
+        let right_hit = candidates.hit_test(&right_ctx).unwrap();
+        assert_eq!(
+            right_hit.kind,
+            HitKind::AxisLabel {
+                axis: super::super::HitAxis::Price,
+                label: "202.00".to_owned(),
+            }
+        );
+        assert_eq!(right_hit.data_point.price, 202.0);
+        let expected_right = viewport
+            .screen_to_logical(pane.width(), Some(99), pane.width())
+            .round()
+            .clamp(0.0, 99.0);
+        assert_eq!(right_hit.data_point.index, expected_right);
+        assert_eq!(candidates.hit_test_all(&right_ctx).len(), 1);
+    }
+
+    #[test]
+    fn scene_axis_badges_reject_plot_points_and_pane_vertical_overflow() {
+        let (layout, viewport) = setup();
+        let pane = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let right_axis = layout.right_price_axes[0];
+        let layer = RenderLayer {
+            price_axes: vec![axis(
+                PriceScaleSide::Right,
+                marker(50.0, right_axis, "50.00", false),
+            )],
+            ..RenderLayer::default()
+        };
+        let candidates = ScenePriceAxisMarkerHitTestCandidates::new(&layer, 0.0).unwrap();
+        let y = pane.top + pane.height() / 2.0;
+        let plot_ctx = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            pane.right - 1.0,
+            y,
+            100,
+        )
+        .unwrap();
+        assert!(candidates.hit_test(&plot_ctx).is_none());
+        let outside_y = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            right_axis.left + 5.0,
+            pane.top - 2.0,
+            100,
+        );
+        let outside_y = outside_y.unwrap();
+        assert!(candidates.hit_test(&outside_y).is_none());
+    }
+
+    #[test]
+    fn scene_axis_badges_skip_overlay_and_invalid_geometry() {
+        let (layout, _) = setup();
+        let right = layout.right_price_axes[0];
+        let invalid = marker(1.0, right, "bad", false);
+        let mut invalid = invalid;
+        invalid.axis_marker_right = f32::NAN;
+        let layer = RenderLayer {
+            price_axes: vec![
+                axis(
+                    PriceScaleSide::Overlay,
+                    marker(2.0, right, "overlay", false),
+                ),
+                axis(PriceScaleSide::Right, invalid),
+            ],
+            ..RenderLayer::default()
+        };
+        let candidates = ScenePriceAxisMarkerHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert!(candidates.is_empty());
+        assert!(ScenePriceAxisMarkerHitTestCandidates::new(&layer, f64::NAN).is_none());
+        assert!(ScenePriceAxisMarkerHitTestCandidates::new(&layer, -1.0).is_none());
+    }
+
+    #[test]
+    fn scene_axis_badges_are_scoped_to_their_owning_pane() {
+        let secondary_id = PaneId::new(88);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(secondary_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            1_920.0,
+            1_080.0,
+            0,
+            1,
+            panes.panes(),
+        );
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), vertical);
+        let secondary = layout.pane_rect(secondary_id).unwrap();
+        let right_axis = layout.right_price_axes[0];
+        let y = secondary.top + secondary.height() / 2.0;
+        let layer = RenderLayer {
+            price_axes: vec![PriceAxisRender {
+                series_id: crate::series::SeriesId::new(1),
+                pane_id: secondary_id,
+                scale_id: None,
+                side: PriceScaleSide::Right,
+                labels: Vec::new(),
+                tick_values: Vec::new(),
+                tick_marks: Vec::new(),
+                current_price_marker: Some({
+                    let mut badge = marker(77.0, right_axis, "77.00", false);
+                    badge.y = y as f32;
+                    badge.axis_marker_top = (y - 9.0) as f32;
+                    badge.axis_marker_bottom = (y + 9.0) as f32;
+                    badge
+                }),
+            }],
+            ..RenderLayer::default()
+        };
+        let candidates = ScenePriceAxisMarkerHitTestCandidates::new(&layer, 1.0).unwrap();
+        let x = (right_axis.left + right_axis.right) / 2.0;
+        let primary_ctx =
+            HitTestContext::new_for_pane(&viewport, &layout, PaneId::PRIMARY, x, y, 100).unwrap();
+        assert!(candidates.hit_test(&primary_ctx).is_none());
+        let secondary_ctx =
+            HitTestContext::new_for_pane(&viewport, &layout, secondary_id, x, y, 100).unwrap();
+        assert_eq!(
+            candidates
+                .hit_test(&secondary_ctx)
+                .unwrap()
+                .data_point
+                .price,
+            77.0
+        );
+    }
+
+    #[test]
+    fn scene_axis_badges_keep_legacy_primary_marker_compatibility() {
+        let (layout, viewport) = setup();
+        let pane = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let right_axis = layout.right_price_axes[0];
+        let layer = RenderLayer {
+            current_price_marker: Some(marker(88.0, right_axis, "88.00", false)),
+            ..RenderLayer::default()
+        };
+        let candidates = ScenePriceAxisMarkerHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert_eq!(candidates.len(), 1);
+        let ctx = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            (right_axis.left + right_axis.right) / 2.0,
+            pane.top + pane.height() / 2.0,
+            100,
+        )
+        .unwrap();
+        assert_eq!(candidates.hit_test(&ctx).unwrap().data_point.price, 88.0);
     }
 }
