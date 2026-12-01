@@ -23,11 +23,12 @@ use crate::series_rendering::{
 };
 use crate::vertical_viewport::VerticalViewport;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-/// Immutable snapshot of the horizontal and vertical viewport state used to map chart data to screen coordinates.
+#[derive(Debug, Clone, PartialEq)]
+/// Immutable snapshot of horizontal and pane-specific vertical viewport state.
 pub struct ChartViewportSnapshot {
     horizontal: HorizontalViewport,
     vertical: VerticalViewport,
+    pane_vertical_viewports: Vec<(PaneId, VerticalViewport)>,
 }
 
 impl ChartViewportSnapshot {
@@ -36,7 +37,30 @@ impl ChartViewportSnapshot {
         Self {
             horizontal,
             vertical,
+            pane_vertical_viewports: Vec::new(),
         }
+    }
+
+    /// Adds the vertical viewport used by each non-primary pane.
+    ///
+    /// The primary pane continues to use the viewport passed to Self::new.
+    pub fn with_pane_vertical_viewports<I>(mut self, viewports: I) -> Self
+    where
+        I: IntoIterator<Item = (PaneId, VerticalViewport)>,
+    {
+        self.pane_vertical_viewports = viewports.into_iter().collect();
+        self
+    }
+
+    /// Returns the vertical viewport used by a pane, falling back to the primary viewport.
+    pub fn vertical_viewport_for_pane(&self, pane_id: PaneId) -> &VerticalViewport {
+        if pane_id == PaneId::PRIMARY {
+            return &self.vertical;
+        }
+        self.pane_vertical_viewports
+            .iter()
+            .find(|(id, _)| *id == pane_id)
+            .map_or(&self.vertical, |(_, viewport)| viewport)
     }
 
     /// Returns the visible integer data-index range for the requested plot width.
@@ -1075,7 +1099,7 @@ pub enum ChartSceneModelError {
     ExpectedHistogramSeries(SeriesId),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct PriceAxisContext {
     pub axis_index: usize,
     pub pane_id: PaneId,
@@ -1317,7 +1341,16 @@ impl<'a> ChartScene<'a> {
             viewport: ChartViewportSnapshot::new(
                 *model.horizontal_viewport(),
                 *model.vertical_viewport_for_series(candlestick_id),
-            ),
+            )
+            .with_pane_vertical_viewports(model.panes().panes().iter().filter_map(|pane| {
+                if pane.id() == PaneId::PRIMARY {
+                    return None;
+                }
+                model
+                    .pane_vertical_viewport(pane.id(), crate::price_scale::PriceScaleSide::Right)
+                    .copied()
+                    .map(|viewport| (pane.id(), viewport))
+            })),
             price_range: model.vertical_viewport_for_series(candlestick_id).range(),
             center_price: model.vertical_viewport_for_series(candlestick_id).center(),
             price_tick_size: config.price_tick_size,
@@ -1509,7 +1542,7 @@ impl ChartScene<'_> {
                     }
                     crate::price_scale::PriceScaleSide::Overlay => None,
                 }?;
-                let viewport = context.viewport;
+                let viewport = context.viewport.clone();
                 let scale_type = viewport.price_scale_type();
                 let ticks = price_axis_ticks(PriceAxisConfig {
                     top: pane_rect.top,
@@ -2230,7 +2263,8 @@ impl ChartScene<'_> {
             .price_axis_contexts
             .iter()
             .find(|context| context.pane_id == pane_id);
-        let viewport = pane_axis_context.map_or(self.viewport, |context| context.viewport);
+        let viewport =
+            pane_axis_context.map_or(self.viewport.clone(), |context| context.viewport.clone());
         if !viewport.price_range().is_finite()
             || viewport.price_range() <= 0.0
             || !viewport.center_price().is_finite()
@@ -2483,7 +2517,7 @@ impl ChartScene<'_> {
                     self.candle_count.checked_sub(1),
                     plot_width,
                 ) + pane_rect.left;
-                let viewport = source.viewport;
+                let viewport = source.viewport.clone();
                 let candles = build_candlestick_render_data_at_indices(
                     source.points,
                     &source.logical_indices,
@@ -2530,7 +2564,7 @@ impl ChartScene<'_> {
                         bars: Vec::new(),
                     };
                 };
-                let viewport = source.viewport;
+                let viewport = source.viewport.clone();
                 let visible = viewport.visible_range(self.candle_count.checked_sub(1), plot_width);
                 let first_center_x = viewport.logical_to_screen(
                     visible.first as f64,
@@ -2672,6 +2706,12 @@ mod model_scene_tests {
                 .vertical_viewport_for_series_mut(secondary_id)
                 .set_reference(40.0, 100.0)
         );
+        assert!(
+            model
+                .pane_vertical_viewport_mut(pane_id, crate::price_scale::PriceScaleSide::Right)
+                .unwrap()
+                .set_reference(60.0, 80.0)
+        );
 
         let mut scene = ChartScene::from_model(
             &model,
@@ -2680,6 +2720,16 @@ mod model_scene_tests {
             ChartSceneConfig::default(),
         )
         .unwrap();
+        assert_eq!(
+            scene
+                .viewport
+                .vertical_viewport_for_pane(pane_id)
+                .reference(),
+            model
+                .pane_vertical_viewport(pane_id, crate::price_scale::PriceScaleSide::Right)
+                .unwrap()
+                .reference(),
+        );
         let (left_count, right_count) = model.price_axis_counts_for_panes();
         let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
             800.0,
@@ -3224,7 +3274,7 @@ mod model_scene_tests {
         assert_eq!(scene.center_price, 10.5);
         assert_eq!(scene.price_range, 5.0);
         assert_eq!(scene.price_axis_contexts.len(), 1);
-        let primary_axis = scene.price_axis_contexts[0];
+        let primary_axis = scene.price_axis_contexts[0].clone();
         assert_eq!(primary_axis.series_id, candle_id);
         assert_eq!(primary_axis.scale_id, None);
         assert_eq!(primary_axis.side, crate::price_scale::PriceScaleSide::Right);
@@ -3687,7 +3737,7 @@ mod model_scene_tests {
             .price_axis_contexts
             .iter()
             .find(|axis| axis.scale_id == Some(scale_id))
-            .copied()
+            .cloned()
             .expect("explicit scale axis context");
         assert_eq!(axis.series_id, first_id);
         assert_eq!(axis.side, crate::price_scale::PriceScaleSide::Right);
