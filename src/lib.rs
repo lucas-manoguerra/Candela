@@ -93,7 +93,7 @@ pub use rendering::{
 /// Renderer-neutral chart scene, axis output, overlays, and invalidation state.
 pub use scene::{
     ChartScene, ChartSceneConfig, ChartSceneModelError, ChartViewportSnapshot, CrosshairPriceLabel,
-    HistogramRenderLayer, PriceAxisRender, RenderLayer, SeriesRenderLayer,
+    HistogramRenderLayer, PriceAxisRender, RenderLayer, SeriesMarkerRender, SeriesRenderLayer,
 };
 
 /// Series variants and errors returned by the model's series registry.
