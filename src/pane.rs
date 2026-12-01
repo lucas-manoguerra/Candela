@@ -90,6 +90,13 @@ impl PaneCollection {
         self.panes.len()
     }
 
+    /// Returns whether the registry contains no panes.
+    ///
+    /// A pane collection always retains its primary pane, so this method always returns `false`.
+    pub const fn is_empty(&self) -> bool {
+        false
+    }
+
     /// Returns whether the pane identity is registered.
     pub fn contains(&self, id: PaneId) -> bool {
         self.panes.iter().any(|pane| pane.id == id)
