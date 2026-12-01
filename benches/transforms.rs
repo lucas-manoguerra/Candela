@@ -1,7 +1,7 @@
 use std::hint::black_box;
 
-use apex_chart::horizontal_viewport::HorizontalViewport;
-use apex_chart::vertical_viewport::VerticalViewport;
+use candela_chart::horizontal_viewport::HorizontalViewport;
+use candela_chart::vertical_viewport::VerticalViewport;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 
 fn bench_viewport_transforms(c: &mut Criterion) {

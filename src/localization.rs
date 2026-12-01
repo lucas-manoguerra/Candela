@@ -1,13 +1,18 @@
+//! Locale and formatting options shared by chart scenes.
+
 pub use crate::icu_localization::{IcuDateTimeFormatter, IcuLocalizationError};
-pub use crate::tick_mark_formatter::{TickMarkFormatter, TickMarkType};
+/// Default formatter and extension contract for time-axis tick labels.
+pub use crate::tick_mark_formatter::{DefaultTickMarkFormatter, TickMarkFormatter, TickMarkType};
 use crate::time::TickMarkWeight;
 
+/// Formats a UTC timestamp using the requested ICU date pattern.
 pub fn format_date(timestamp_ms: i64, pattern: &str, formatter: &IcuDateTimeFormatter) -> String {
     formatter
         .format_date_pattern(timestamp_ms, pattern)
         .unwrap_or_default()
 }
 
+/// Formats a time-axis tick using the supplied formatter and category.
 pub fn format_tick_mark_localized(
     timestamp_ms: i64,
     weight: TickMarkWeight,
@@ -67,6 +72,8 @@ mod tests {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Locale identifier and date/time display preferences used to construct chart localization.
+#[allow(missing_docs)]
 pub struct LocalizationOptions {
     pub locale: String,
     pub date_format: String,
@@ -85,6 +92,7 @@ impl Default for LocalizationOptions {
     }
 }
 
+/// Locale-aware formatter instance used by chart labels and crosshair output.
 pub struct ChartLocalization {
     options: LocalizationOptions,
     formatter: IcuDateTimeFormatter,
@@ -92,6 +100,7 @@ pub struct ChartLocalization {
 }
 
 impl ChartLocalization {
+    /// Creates a chart localization instance from validated locale and display options.
     pub fn new(options: LocalizationOptions) -> Result<Self, IcuLocalizationError> {
         use std::hash::{Hash, Hasher};
         let formatter = IcuDateTimeFormatter::new(&options.locale)?;
@@ -105,23 +114,28 @@ impl ChartLocalization {
         })
     }
 
+    /// Returns the localization options used to construct this instance.
     pub fn options(&self) -> &LocalizationOptions {
         &self.options
     }
 
+    /// Returns the ICU4X date and time formatter.
     pub fn formatter(&self) -> &IcuDateTimeFormatter {
         &self.formatter
     }
 
+    /// Returns the localization revision used to invalidate formatted label caches.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
+    /// Formats a UTC timestamp as a locale-appropriate date.
     pub fn format_date(&self, timestamp_ms: i64) -> Result<String, IcuLocalizationError> {
         self.formatter
             .format_date_pattern(timestamp_ms, &self.options.date_format)
     }
 
+    /// Formats a timestamp for a crosshair time label.
     pub fn format_crosshair_time_label(
         &self,
         timestamp_ms: i64,
@@ -134,11 +148,13 @@ impl ChartLocalization {
         ))
     }
 
+    /// Formats a timestamp according to its time-axis tick category.
     pub fn format_tick_mark(&self, timestamp_ms: i64, mark_type: TickMarkType) -> Option<String> {
         self.formatter
             .format_tick_mark(timestamp_ms, mark_type)
             .ok()
     }
+    /// Formats a time-axis tick using its granularity weight.
     pub fn format_axis_tick(&self, timestamp_ms: i64, weight: TickMarkWeight) -> Option<String> {
         let mark_type = crate::tick_mark_formatter::tick_mark_type(
             weight,

@@ -1,20 +1,28 @@
+//! Candlestick observations, series identity, and series storage.
+
 use crate::price_format::PriceFormat;
 use crate::time_point::TimePoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Stable caller-defined identity for a chart series.
 pub struct SeriesId(u64);
 
 impl SeriesId {
+    /// Creates a stable series identifier from a caller-provided integer.
     pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
+    /// Returns the integer value used to identify this series.
     pub const fn value(self) -> u64 {
         self.0
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Validation failures for OHLC candlestick observations.
+/// Validation failures for OHLC candlestick observations.
+#[allow(missing_docs)]
 pub enum CandlestickPointError {
     NonFiniteValue,
     InvalidHighLow,
@@ -23,6 +31,7 @@ pub enum CandlestickPointError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// One OHLC observation associated with a validated time interval.
 pub struct CandlestickPoint {
     time: TimePoint,
     open: f64,
@@ -32,6 +41,7 @@ pub struct CandlestickPoint {
 }
 
 impl CandlestickPoint {
+    /// Creates a validated OHLC point and rejects non-finite or incoherent prices.
     pub fn new(
         time: TimePoint,
         open: f64,
@@ -60,32 +70,41 @@ impl CandlestickPoint {
         })
     }
 
+    /// Returns the time interval associated with this observation.
     pub const fn time(self) -> TimePoint {
         self.time
     }
 
+    /// Returns the opening timestamp in UTC milliseconds.
     pub const fn timestamp_ms(self) -> i64 {
         self.time.open_time_ms()
     }
 
+    /// Returns the opening price.
     pub const fn open(self) -> f64 {
         self.open
     }
 
+    /// Returns the highest price.
     pub const fn high(self) -> f64 {
         self.high
     }
 
+    /// Returns the lowest price.
     pub const fn low(self) -> f64 {
         self.low
     }
 
+    /// Returns the closing price.
     pub const fn close(self) -> f64 {
         self.close
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Errors returned when replacing or incrementally updating series data.
+/// Errors returned when replacing or incrementally updating series data.
+#[allow(missing_docs)]
 pub enum SeriesError {
     DuplicateTimestamp(i64),
     OutOfOrderUpdate {
@@ -95,6 +114,7 @@ pub enum SeriesError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// Ordered candlestick observations with an independent price format.
 pub struct CandlestickSeries {
     id: SeriesId,
     points: Vec<CandlestickPoint>,
@@ -102,6 +122,8 @@ pub struct CandlestickSeries {
 }
 
 impl CandlestickSeries {
+    /// Creates a validated OHLC point and rejects non-finite or incoherent prices.
+    /// Creates an empty candlestick series with the supplied identity.
     pub fn new(id: SeriesId) -> Self {
         Self {
             id,
@@ -110,30 +132,37 @@ impl CandlestickSeries {
         }
     }
 
+    /// Returns the price format configured for this series.
     pub const fn price_format(&self) -> PriceFormat {
         self.price_format
     }
 
+    /// Replaces the price format used by this series.
     pub fn set_price_format(&mut self, price_format: PriceFormat) {
         self.price_format = price_format;
     }
 
+    /// Returns the stable identity of this series.
     pub const fn id(&self) -> SeriesId {
         self.id
     }
 
+    /// Returns the ordered candlestick observations.
     pub fn points(&self) -> &[CandlestickPoint] {
         &self.points
     }
 
+    /// Returns the number of stored observations.
     pub fn len(&self) -> usize {
         self.points.len()
     }
 
+    /// Returns whether the series contains no observations.
     pub fn is_empty(&self) -> bool {
         self.points.is_empty()
     }
 
+    /// Atomically replaces all observations after validating timestamp uniqueness.
     pub fn replace_all<I>(&mut self, points: I) -> Result<(), SeriesError>
     where
         I: IntoIterator<Item = CandlestickPoint>,
@@ -152,6 +181,7 @@ impl CandlestickSeries {
         Ok(())
     }
 
+    /// Inserts or replaces an observation while preserving timestamp order.
     pub fn upsert(&mut self, point: CandlestickPoint) {
         let timestamp_ms = point.timestamp_ms();
         match self
@@ -163,6 +193,7 @@ impl CandlestickSeries {
         }
     }
 
+    /// Appends or replaces the latest observation and rejects historical updates.
     pub fn update_last(&mut self, point: CandlestickPoint) -> Result<(), SeriesError> {
         let incoming_timestamp_ms = point.timestamp_ms();
         let Some(last) = self.points.last() else {

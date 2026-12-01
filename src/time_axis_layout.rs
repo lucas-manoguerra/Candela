@@ -1,3 +1,5 @@
+//! Edge-aware alignment of measured time-axis labels.
+
 use crate::time::TickMarkWeight;
 
 #[derive(Debug, Clone, PartialEq)]

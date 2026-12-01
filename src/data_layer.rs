@@ -1,3 +1,5 @@
+//! Normalized multi-series data storage, shared time indexing, and update semantics.
+
 use crate::series::SeriesId;
 use std::collections::{BTreeMap, BTreeSet};
 

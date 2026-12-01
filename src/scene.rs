@@ -1,3 +1,5 @@
+//! Renderer-neutral chart scene composition, overlays, and viewport snapshots.
+
 use crate::axes::{
     PriceAxisConfig, TimeAxisConfig, VolumeAxisConfig, format_price_axis_label, price_axis_ticks,
     time_axis_ticks, volume_axis_ticks,
@@ -18,12 +20,14 @@ use crate::series_rendering::{SeriesRenderContext, SeriesRenderStyle, build_seri
 use crate::vertical_viewport::VerticalViewport;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Immutable snapshot of the horizontal and vertical viewport state used to map chart data to screen coordinates.
 pub struct ChartViewportSnapshot {
     horizontal: HorizontalViewport,
     vertical: VerticalViewport,
 }
 
 impl ChartViewportSnapshot {
+    /// Creates a viewport snapshot from the supplied horizontal and vertical viewport states.
     pub fn new(horizontal: HorizontalViewport, vertical: VerticalViewport) -> Self {
         Self {
             horizontal,
@@ -31,6 +35,7 @@ impl ChartViewportSnapshot {
         }
     }
 
+    /// Returns the visible integer data-index range for the requested plot width.
     pub fn visible_range(&self, last_logical_index: Option<usize>, width: f64) -> VisibleRange {
         let Some(last) = last_logical_index else {
             return VisibleRange::empty();
@@ -44,59 +49,81 @@ impl ChartViewportSnapshot {
         VisibleRange::new(*indices.start(), *indices.end())
     }
 
+    /// Maps a fractional logical data index to a horizontal screen coordinate.
     pub fn logical_to_screen(&self, logical: f64, last: Option<usize>, width: f64) -> f64 {
         self.horizontal
             .logical_to_coordinate(logical, last, width)
             .unwrap_or(width / 2.0)
     }
 
+    /// Returns the horizontal offset after the latest logical data point.
     pub fn right_offset(&self) -> f64 {
         self.horizontal.right_offset()
     }
 
+    /// Returns the horizontal spacing between adjacent logical bars.
     pub fn candle_spacing(&self) -> f64 {
         self.horizontal.bar_spacing()
     }
+    /// Maps a horizontal screen coordinate to a fractional logical data index.
     pub fn screen_to_logical(&self, x: f64, last: Option<usize>, width: f64) -> f64 {
         self.horizontal
             .coordinate_to_logical(x, last, width)
             .unwrap_or_default()
     }
 
+    /// Returns horizontal zoom relative to the default bar spacing.
     pub fn zoom_x(&self) -> f64 {
         self.horizontal.bar_spacing() / crate::horizontal_viewport::DEFAULT_BAR_SPACING
     }
 
+    /// Converts a scale-domain value into a market price.
     pub fn scale_value_to_price(&self, value: f64) -> Option<f64> {
         self.vertical
             .scale_type()
             .from_scale_value(value, self.vertical.percentage_base())
     }
 
+    /// Converts a market price into the active scale domain.
     pub fn price_to_scale_value(&self, price: f64) -> Option<f64> {
         self.vertical.to_scale_value(price)
     }
 
+    /// Maps a vertical screen coordinate to a market price.
     pub fn price_at_coordinate(&self, y: f64, top: f64, bottom: f64) -> Option<f64> {
         self.vertical.coordinate_to_value(y, top, bottom)
     }
 
+    /// Maps a market price to a vertical screen coordinate.
     pub fn price_to_coordinate(&self, price: f64, top: f64, bottom: f64) -> Option<f64> {
         self.vertical.value_to_coordinate(price, top, bottom)
     }
 
+    /// Returns the center market price of the vertical viewport.
+    pub fn center_price(&self) -> f64 {
+        self.vertical.center()
+    }
+    /// Returns the current market price range span.
+    pub fn price_range(&self) -> f64 {
+        self.vertical.range()
+    }
+    /// Returns the vertical zoom factor captured by this snapshot.
     pub fn zoom_y(&self) -> f64 {
         self.vertical.zoom()
     }
+    /// Returns the vertical offset captured by this snapshot.
     pub fn offset_y(&self) -> f64 {
         self.vertical.offset()
     }
+    /// Returns the price transform captured by this snapshot.
     pub fn price_scale_type(&self) -> PriceScaleType {
         self.vertical.scale_type()
     }
+    /// Returns the percentage reference price, if configured.
     pub fn price_scale_percentage_base(&self) -> Option<f64> {
         self.vertical.percentage_base()
     }
+    /// Returns whether the vertical price direction is inverted.
     pub fn price_scale_inverted(&self) -> bool {
         self.vertical.is_inverted()
     }
@@ -105,143 +132,283 @@ impl ChartViewportSnapshot {
 use crate::rendering::RenderColor;
 
 #[derive(Debug, Clone)]
+/// One formatted price-axis label and its renderer-neutral screen placement.
 pub struct PriceAxisLabel {
+    /// Formatted text displayed beside the price axis.
     pub text: String,
+    /// Horizontal label anchor in screen pixels.
     pub x: f32,
+    /// Vertical label anchor in screen pixels.
     pub y: f32,
+    /// Whether the text is aligned to the right edge of its label bounds.
     pub right_aligned: bool,
+    /// Text color for the label.
     pub color: RenderColor,
 }
 
 #[derive(Debug, Clone)]
+/// All renderer-neutral labels, ticks, and current-price marker data for one price scale axis.
+pub struct PriceAxisRender {
+    /// Series whose values and formatting drive this axis.
+    pub series_id: SeriesId,
+    /// Explicit price scale identifier, or none for a default side scale.
+    pub scale_id: Option<crate::price_scale::PriceScaleId>,
+    /// Visible side or overlay placement of the price scale.
+    pub side: crate::price_scale::PriceScaleSide,
+    /// Formatted labels positioned along the axis.
+    pub labels: Vec<PriceAxisLabel>,
+    /// Market prices represented by the axis ticks.
+    pub tick_values: Vec<f64>,
+    /// Screen-space line segments for the axis ticks.
+    pub tick_marks: Vec<AxisTickMarkRender>,
+    /// Current-price badge and line for this scale, when available.
+    pub current_price_marker: Option<CurrentPriceMarker>,
+}
+
+#[derive(Debug, Clone)]
+/// One formatted time-axis label and its screen placement.
 pub struct TimeAxisLabel {
+    /// Formatted time text displayed along the horizontal axis.
     pub text: String,
+    /// Horizontal label anchor in screen pixels.
     pub x: f32,
+    /// Vertical label anchor in screen pixels.
     pub y: f32,
+    /// Text color for the label.
     pub color: RenderColor,
 }
 
 #[derive(Debug, Clone)]
+/// One formatted volume-axis label and its screen placement.
 pub struct VolumeAxisLabel {
+    /// Formatted volume text displayed beside the volume axis.
     pub text: String,
+    /// Horizontal label anchor in screen pixels.
     pub x: f32,
+    /// Vertical label anchor in screen pixels.
     pub y: f32,
+    /// Text color for the label.
     pub color: RenderColor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// A line segment representing one axis tick mark in screen coordinates.
 pub struct AxisTickMarkRender {
+    /// Horizontal coordinate of the tick segment start.
     pub start_x: f32,
+    /// Vertical coordinate of the tick segment start.
     pub start_y: f32,
+    /// Horizontal coordinate of the tick segment end.
     pub end_x: f32,
+    /// Vertical coordinate of the tick segment end.
     pub end_y: f32,
+    /// Stroke color of the tick segment.
     pub color: RenderColor,
+    /// Stroke width in screen pixels.
     pub width: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// A filled rectangular surface in screen coordinates.
 pub struct SurfaceRender {
+    /// Left edge of the surface in screen pixels.
     pub left: f32,
+    /// Top edge of the surface in screen pixels.
     pub top: f32,
+    /// Right edge of the surface in screen pixels.
     pub right: f32,
+    /// Bottom edge of the surface in screen pixels.
     pub bottom: f32,
+    /// Fill color of the surface.
     pub color: RenderColor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// A renderer-neutral line segment separating chart layout regions.
 pub struct DividerRender {
+    /// Horizontal coordinate of the divider start.
     pub start_x: f32,
+    /// Vertical coordinate of the divider start.
     pub start_y: f32,
+    /// Horizontal coordinate of the divider end.
     pub end_x: f32,
+    /// Vertical coordinate of the divider end.
     pub end_y: f32,
+    /// Stroke color of the divider.
     pub color: RenderColor,
+    /// Stroke width in screen pixels.
     pub width: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// A renderer-neutral horizontal or vertical plot grid line.
 pub struct GridLineRender {
+    /// Horizontal coordinate of the grid line start.
     pub start_x: f32,
+    /// Vertical coordinate of the grid line start.
     pub start_y: f32,
+    /// Horizontal coordinate of the grid line end.
     pub end_x: f32,
+    /// Vertical coordinate of the grid line end.
     pub end_y: f32,
+    /// Stroke color of the grid line.
     pub color: RenderColor,
+    /// Stroke width in screen pixels.
     pub width: f32,
 }
 
 #[derive(Debug, Clone)]
+/// Renderer-neutral current-price line and axis badge geometry.
 pub struct CurrentPriceMarker {
+    /// Market price represented by the marker.
     pub price: f64,
+    /// Vertical coordinate of the price line in screen pixels.
     pub y: f32,
+    /// Horizontal start coordinate of the price line.
     pub line_start_x: f32,
+    /// Horizontal end coordinate of the price line.
     pub line_end_x: f32,
+    /// Left edge of the axis badge.
     pub axis_marker_left: f32,
+    /// Right edge of the axis badge.
     pub axis_marker_right: f32,
+    /// Top edge of the axis badge.
     pub axis_marker_top: f32,
+    /// Bottom edge of the axis badge.
     pub axis_marker_bottom: f32,
+    /// Whether the associated visible price axis is on the left.
     pub axis_on_left: bool,
+    /// Formatted market price displayed inside the badge.
     pub label: String,
+    /// Badge fill color.
     pub color: RenderColor,
+    /// Price line stroke color.
     pub line_color: RenderColor,
+    /// Price line stroke width in screen pixels.
     pub line_width: f32,
+    /// Corner radius of the axis badge in screen pixels.
     pub marker_corner_radius: u8,
+    /// Badge label font size in screen pixels.
     pub label_font_size: f32,
+    /// Badge label text color.
     pub label_color: RenderColor,
 }
 
 #[derive(Debug, Clone)]
-pub struct CrosshairRender {
-    pub x: f32,
-    pub y: f32,
-    pub plot_left: f32,
-    pub plot_right: f32,
-    pub plot_top: f32,
-    pub plot_bottom: f32,
-    pub price_marker_left: f32,
-    pub price_marker_right: f32,
-    pub price_marker_top: f32,
-    pub price_marker_bottom: f32,
-    pub time_marker_left: f32,
-    pub time_marker_right: f32,
-    pub time_marker_top: f32,
-    pub time_marker_bottom: f32,
+/// A price badge associated with one series and its assigned price scale.
+pub struct CrosshairPriceLabel {
+    /// Series whose price is represented by this crosshair label.
+    pub series_id: SeriesId,
+    /// Explicit price scale identifier, or none for a default scale.
+    pub scale_id: Option<crate::price_scale::PriceScaleId>,
+    /// Market price at the crosshair coordinate.
     pub price: f64,
-    pub index: usize,
-    pub price_label: String,
-    pub time_label: String,
+    /// Formatted market price displayed in the badge.
+    pub label: String,
+    /// Left edge of the price badge.
+    pub marker_left: f32,
+    /// Right edge of the price badge.
+    pub marker_right: f32,
+    /// Top edge of the price badge.
+    pub marker_top: f32,
+    /// Bottom edge of the price badge.
+    pub marker_bottom: f32,
+    /// Badge fill color.
     pub color: RenderColor,
+}
+
+#[derive(Debug, Clone)]
+/// Renderer-neutral crosshair lines, coordinate markers, and formatted labels.
+pub struct CrosshairRender {
+    /// Horizontal crosshair coordinate in screen pixels.
+    pub x: f32,
+    /// Vertical crosshair coordinate in screen pixels.
+    pub y: f32,
+    /// Left edge of the plot area.
+    pub plot_left: f32,
+    /// Right edge of the plot area.
+    pub plot_right: f32,
+    /// Top edge of the plot area.
+    pub plot_top: f32,
+    /// Bottom edge of the plot area.
+    pub plot_bottom: f32,
+    /// Left edge of the primary price badge.
+    pub price_marker_left: f32,
+    /// Right edge of the primary price badge.
+    pub price_marker_right: f32,
+    /// Top edge of the primary price badge.
+    pub price_marker_top: f32,
+    /// Bottom edge of the primary price badge.
+    pub price_marker_bottom: f32,
+    /// Left edge of the time-axis badge.
+    pub time_marker_left: f32,
+    /// Right edge of the time-axis badge.
+    pub time_marker_right: f32,
+    /// Top edge of the time-axis badge.
+    pub time_marker_top: f32,
+    /// Bottom edge of the time-axis badge.
+    pub time_marker_bottom: f32,
+    /// Market price under the crosshair on the primary scale.
+    pub price: f64,
+    /// Logical data index under the crosshair.
+    pub index: usize,
+    /// Formatted primary-scale price label.
+    pub price_label: String,
+    /// Formatted price labels for all participating price scales.
+    pub price_labels: Vec<CrosshairPriceLabel>,
+    /// Formatted time label for the crosshair logical index.
+    pub time_label: String,
+    /// Crosshair line and marker base color.
+    pub color: RenderColor,
+    /// Crosshair line width in screen pixels.
     pub line_width: f32,
+    /// Corner radius of crosshair axis badges.
     pub marker_corner_radius: u8,
+    /// Font size used for crosshair axis labels.
     pub label_font_size: f32,
+    /// Text color used for crosshair axis labels.
     pub label_color: RenderColor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Invalidation levels ordered from the least expensive refresh to a full redraw.
 pub enum InvalidationReason {
     #[default]
+    /// No redraw is required.
     None,
+    /// Only cursor-dependent output needs to be refreshed.
     CursorOnly,
+    /// Axis and overlay output needs to be refreshed.
     Overlay,
+    /// Series geometry and dependent overlays need to be refreshed.
     SeriesData,
+    /// Scale transforms or chart layout have changed.
     ScaleLayout,
+    /// The complete chart scene needs to be rebuilt.
     Full,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Describes the minimum chart rendering region that must be refreshed.
 pub struct InvalidationMask {
+    /// Highest invalidation level requested by the scene update.
     pub level: InvalidationReason,
 }
 
 impl InvalidationMask {
+    /// Creates a mask that does not request rendering invalidation.
     pub fn none() -> Self {
         Self {
             level: InvalidationReason::None,
         }
     }
 
+    /// Returns whether this mask requests no invalidation.
     pub fn is_none(&self) -> bool {
         self.level == InvalidationReason::None
     }
 
+    /// Combines two masks and retains the stronger invalidation level.
     pub fn merge(self, other: Self) -> Self {
         let level = if self.level as u8 > other.level as u8 {
             self.level
@@ -268,6 +435,9 @@ mod tests {
             histogram_points: volumes,
             price_format: PriceFormat::default(),
             price_formatter_source: SeriesId::new(0),
+            price_axis_counts: (0, 1),
+            price_axis_contexts: Vec::new(),
+            primary_price_axis_side: crate::price_scale::PriceScaleSide::Right,
             volume_format: PriceFormat::default(),
             viewport: ChartViewportSnapshot::new(HorizontalViewport::new(), vertical),
             price_range: 10.0,
@@ -347,7 +517,8 @@ mod tests {
             HistogramPoint::new(time_a, 500.0).unwrap(),
             HistogramPoint::new(time_b, 700.0).unwrap(),
         ];
-        let scene = sample_scene(&candles, &volumes);
+        let mut scene = sample_scene(&candles, &volumes);
+        scene.primary_price_axis_side = crate::price_scale::PriceScaleSide::Left;
         let layout = ChartLayout::compute_with_left_price_axis(900.0, 600.0, true);
 
         let layer = scene.build_overlay_layer(&layout);
@@ -749,30 +920,54 @@ mod tests {
 }
 
 #[derive(Debug, Clone, Default)]
+/// Complete renderer-neutral output for chart series, axes, dividers, grid, markers, and crosshair.
 pub struct RenderLayer {
+    /// Candle body and wick geometry for visible observations.
     pub candles: Vec<CandleRender>,
+    /// Volume bar geometry for visible observations.
     pub volume_bars: Vec<VolumeBarRender>,
+    /// Legacy flattened price-axis labels for the primary axis.
     pub price_axis_labels: Vec<PriceAxisLabel>,
+    /// Independent render output for each visible price axis.
+    pub price_axes: Vec<PriceAxisRender>,
+    /// Formatted time-axis labels.
     pub time_axis_labels: Vec<TimeAxisLabel>,
+    /// Formatted volume-axis labels.
     pub volume_axis_labels: Vec<VolumeAxisLabel>,
+    /// Legacy flattened price-axis tick segments.
     pub price_axis_tick_marks: Vec<AxisTickMarkRender>,
+    /// Time-axis tick segments.
     pub time_axis_tick_marks: Vec<AxisTickMarkRender>,
+    /// Filled surfaces for chart and axis backgrounds.
     pub surfaces: Vec<SurfaceRender>,
+    /// Separators between plot and axis regions.
     pub dividers: Vec<DividerRender>,
+    /// Horizontal and vertical plot grid lines.
     pub grid_lines: Vec<GridLineRender>,
+    /// Legacy primary current-price marker, when present.
     pub current_price_marker: Option<CurrentPriceMarker>,
+    /// Crosshair lines and labels, when present.
     pub crosshair: Option<CrosshairRender>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// Input dimensions and display options used to compose a chart scene.
 pub struct ChartSceneConfig {
+    /// Desired price tick spacing in market-price units.
     pub price_tick_size: f64,
+    /// Full chart width in screen pixels.
     pub screen_width: f64,
+    /// Full chart height in screen pixels.
     pub screen_height: f64,
+    /// Optional crosshair position in screen coordinates.
     pub crosshair_pos: Option<ScreenPoint>,
+    /// Rendering invalidation level associated with this scene build.
     pub invalidation_mask: InvalidationMask,
+    /// Visual style applied to candlestick and volume series.
     pub series_style: SeriesRenderStyle,
+    /// Optional explicit maximum volume used to normalize histogram bars.
     pub max_volume: Option<f64>,
+    /// Locale and formatting options used to generate labels.
     pub localization: crate::localization::LocalizationOptions,
 }
 
@@ -792,35 +987,72 @@ impl Default for ChartSceneConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Errors returned when the requested scene series do not match their expected kinds.
 pub enum ChartSceneModelError {
+    /// The requested candlestick series identifier does not exist.
     UnknownCandlestickSeries(SeriesId),
+    /// The requested histogram series identifier does not exist.
     UnknownHistogramSeries(SeriesId),
+    /// The requested candlestick identifier belongs to a non-candlestick series.
     ExpectedCandlestickSeries(SeriesId),
+    /// The requested histogram identifier belongs to a non-histogram series.
     ExpectedHistogramSeries(SeriesId),
 }
 
-#[derive(Debug, Clone)]
-pub struct ChartScene<'a> {
-    pub candlestick_points: &'a [CandlestickPoint],
-    pub histogram_points: &'a [HistogramPoint],
-    pub price_format: PriceFormat,
-    pub price_formatter_source: SeriesId,
-    pub volume_format: PriceFormat,
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PriceAxisContext {
+    pub axis_index: usize,
+    pub series_id: SeriesId,
+    pub scale_id: Option<crate::price_scale::PriceScaleId>,
+    pub side: crate::price_scale::PriceScaleSide,
     pub viewport: ChartViewportSnapshot,
-    pub price_range: f64,
-    pub center_price: f64,
-    pub price_tick_size: f64,
-    pub max_volume: f64,
-    pub candle_count: usize,
-    pub screen_width: f64,
-    pub screen_height: f64,
-    pub crosshair_pos: Option<ScreenPoint>,
-    pub invalidation_mask: InvalidationMask,
-    pub series_style: SeriesRenderStyle,
-    pub localization: crate::localization::LocalizationOptions,
+    pub price_format: PriceFormat,
+    pub last_price: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+/// Renderer-neutral snapshot of chart state used to build series and overlay render layers.
+pub struct ChartScene<'a> {
+    candlestick_points: &'a [CandlestickPoint],
+    histogram_points: &'a [HistogramPoint],
+    price_format: PriceFormat,
+    price_formatter_source: SeriesId,
+    price_axis_counts: (usize, usize),
+    price_axis_contexts: Vec<PriceAxisContext>,
+    primary_price_axis_side: crate::price_scale::PriceScaleSide,
+    volume_format: PriceFormat,
+    viewport: ChartViewportSnapshot,
+    price_range: f64,
+    center_price: f64,
+    price_tick_size: f64,
+    max_volume: f64,
+    candle_count: usize,
+    screen_width: f64,
+    screen_height: f64,
+    crosshair_pos: Option<ScreenPoint>,
+    invalidation_mask: InvalidationMask,
+    series_style: SeriesRenderStyle,
+    localization: crate::localization::LocalizationOptions,
 }
 
 impl<'a> ChartScene<'a> {
+    /// Returns the number of visible left and right price-axis columns.
+    pub const fn price_axis_counts(&self) -> (usize, usize) {
+        self.price_axis_counts
+    }
+
+    /// Returns the full chart dimensions captured by this scene, in screen pixels.
+    pub const fn screen_size(&self) -> (f64, f64) {
+        (self.screen_width, self.screen_height)
+    }
+
+    /// Returns the invalidation level associated with this scene build.
+    pub const fn invalidation_mask(&self) -> InvalidationMask {
+        self.invalidation_mask
+    }
+
+    /// Builds a renderer-neutral chart scene from model state and scene configuration.
+    /// Builds a renderer-neutral chart scene from model state and scene configuration.
     pub fn from_model(
         model: &'a ChartModel,
         candlestick_id: SeriesId,
@@ -860,11 +1092,76 @@ impl<'a> ChartScene<'a> {
                 .fold(0.0_f64, f64::max)
         });
 
+        let (left_axis_targets, right_axis_targets) = model.price_axis_series_targets();
+        let axis_targets = left_axis_targets
+            .iter()
+            .enumerate()
+            .map(|(axis_index, target)| {
+                (axis_index, target, crate::price_scale::PriceScaleSide::Left)
+            })
+            .chain(
+                right_axis_targets
+                    .iter()
+                    .enumerate()
+                    .map(|(axis_index, target)| {
+                        (
+                            axis_index,
+                            target,
+                            crate::price_scale::PriceScaleSide::Right,
+                        )
+                    }),
+            );
+        let price_axis_contexts = axis_targets
+            .filter_map(|(axis_index, target, side)| {
+                let series_id = match target {
+                    Some(series_id) => *series_id,
+                    None => model
+                        .series()
+                        .iter()
+                        .filter(|series| {
+                            model.price_scales().scale_for_series(series.id()).is_none()
+                                && model.price_axis_side_for_series(series.id()) == side
+                        })
+                        .min_by_key(|series| {
+                            model
+                                .series()
+                                .series_order(series.id())
+                                .unwrap_or(usize::MAX)
+                        })?
+                        .id(),
+                };
+                let series = model.series().series(series_id)?;
+                let viewport = *model.vertical_viewport_for_series(series_id);
+                let last_price = match series {
+                    ChartSeriesRef::Candlestick(series) => {
+                        series.points().last().map(|point| point.close())
+                    }
+                    ChartSeriesRef::Histogram(series) => {
+                        series.points().last().map(|point| point.value())
+                    }
+                };
+                Some(PriceAxisContext {
+                    axis_index,
+                    series_id,
+                    scale_id: model.price_scales().scale_for_series(series_id),
+                    side: model.price_axis_side_for_series(series_id),
+                    viewport: ChartViewportSnapshot::new(*model.horizontal_viewport(), viewport),
+                    price_format: model
+                        .resolved_price_format(series_id)
+                        .unwrap_or_else(|| series.price_format()),
+                    last_price,
+                })
+            })
+            .collect();
+
         Ok(Self {
             candlestick_points,
             histogram_points,
             price_format,
             price_formatter_source,
+            price_axis_counts: model.price_axis_counts(),
+            price_axis_contexts,
+            primary_price_axis_side: model.price_axis_side_for_series(candlestick_id),
             volume_format,
             viewport: ChartViewportSnapshot::new(
                 *model.horizontal_viewport(),
@@ -885,21 +1182,27 @@ impl<'a> ChartScene<'a> {
     }
 
     #[must_use]
+    /// Returns the scene with the supplied series rendering style.
     pub fn with_series_style(mut self, style: SeriesRenderStyle) -> Self {
         self.series_style = style;
         self
     }
 
+    /// Replaces the series rendering style used by subsequent layer builds.
     pub fn set_series_style(&mut self, style: SeriesRenderStyle) {
         self.series_style = style;
     }
 
+    /// Creates an empty scene with no data or overlays.
     pub fn empty() -> Self {
         Self {
             candlestick_points: &[],
             histogram_points: &[],
             price_format: PriceFormat::default(),
             price_formatter_source: SeriesId::new(0),
+            price_axis_counts: (0, 1),
+            price_axis_contexts: Vec::new(),
+            primary_price_axis_side: crate::price_scale::PriceScaleSide::Right,
             volume_format: PriceFormat::default(),
             viewport: ChartViewportSnapshot::new(
                 HorizontalViewport::new(),
@@ -927,12 +1230,22 @@ impl<'a> Default for ChartScene<'a> {
 }
 
 impl ChartScene<'_> {
+    /// Builds axis, grid, divider, marker, and crosshair render output.
     pub fn build_overlay_layer(&self, layout: &ChartLayout) -> RenderLayer {
         if !layout.is_valid() {
             return RenderLayer::default();
         }
 
-        let left_price_axis = layout.plot.left > 24.0;
+        let left_price_axis_present = !layout.left_price_axes.is_empty();
+        let primary_axis_on_left =
+            self.primary_price_axis_side == crate::price_scale::PriceScaleSide::Left;
+        let primary_axis_rect = if primary_axis_on_left {
+            layout.left_price_axis(0).unwrap_or(layout.price_axis_left)
+        } else {
+            layout
+                .right_price_axis(0)
+                .unwrap_or(layout.price_axis_right)
+        };
         let price_ticks = price_axis_ticks(PriceAxisConfig {
             top: layout.plot.top,
             bottom: layout.plot.bottom,
@@ -981,13 +1294,13 @@ impl ChartScene<'_> {
                 };
                 PriceAxisLabel {
                     text,
-                    x: if left_price_axis {
-                        (layout.plot.left - 9.0) as f32
+                    x: if primary_axis_on_left {
+                        (primary_axis_rect.right - 9.0) as f32
                     } else {
-                        (layout.price_axis_right.left + 9.0) as f32
+                        (primary_axis_rect.left + 9.0) as f32
                     },
                     y: tick.coordinate as f32,
-                    right_aligned: left_price_axis,
+                    right_aligned: primary_axis_on_left,
                     color: RenderColor::rgba(92, 101, 114, 255),
                 }
             })
@@ -1014,13 +1327,13 @@ impl ChartScene<'_> {
             .iter()
             .filter(|tick| tick.y >= layout.plot.top as f32 && tick.y <= layout.plot.bottom as f32)
             .map(|tick| AxisTickMarkRender {
-                start_x: if left_price_axis {
+                start_x: if primary_axis_on_left {
                     layout.plot.left as f32
                 } else {
                     layout.plot.right as f32
                 },
                 start_y: tick.y,
-                end_x: if left_price_axis {
+                end_x: if primary_axis_on_left {
                     (layout.plot.left - 5.0) as f32
                 } else {
                     (layout.plot.right + 5.0) as f32
@@ -1028,6 +1341,156 @@ impl ChartScene<'_> {
                 end_y: tick.y,
                 color: RenderColor::rgba(191, 198, 208, 255),
                 width: 1.0,
+            })
+            .collect();
+        let price_axes = self
+            .price_axis_contexts
+            .iter()
+            .filter_map(|context| {
+                let axis_index = context.axis_index;
+                let rect = match context.side {
+                    crate::price_scale::PriceScaleSide::Left => layout.left_price_axis(axis_index),
+                    crate::price_scale::PriceScaleSide::Right => {
+                        layout.right_price_axis(axis_index)
+                    }
+                    crate::price_scale::PriceScaleSide::Overlay => None,
+                }?;
+                let viewport = context.viewport;
+                let scale_type = viewport.price_scale_type();
+                let ticks = price_axis_ticks(PriceAxisConfig {
+                    top: layout.plot.top,
+                    bottom: layout.plot.bottom,
+                    center_price: viewport.center_price(),
+                    offset: viewport.offset_y(),
+                    price_range: viewport.price_range(),
+                    zoom: viewport.zoom_y(),
+                    minimum_tick: context.price_format.resolved_min_move(),
+                    scale_type,
+                    inverted: viewport.price_scale_inverted(),
+                    percentage_base: viewport.price_scale_percentage_base(),
+                });
+                let labels: Vec<_> = ticks
+                    .iter()
+                    .map(|tick| {
+                        let value = if scale_type == PriceScaleType::Percentage {
+                            tick.scale_value
+                        } else {
+                            tick.value
+                        };
+                        let fallback = format_price_axis_label(
+                            value,
+                            tick.label_step,
+                            self.price_tick_size,
+                            scale_type,
+                        );
+                        PriceAxisLabel {
+                            text: if scale_type == PriceScaleType::Percentage {
+                                fallback
+                            } else {
+                                context.price_format.format(value).unwrap_or(fallback)
+                            },
+                            x: if context.side == crate::price_scale::PriceScaleSide::Left {
+                                (rect.right - 9.0) as f32
+                            } else {
+                                (rect.left + 9.0) as f32
+                            },
+                            y: tick.coordinate as f32,
+                            right_aligned: context.side == crate::price_scale::PriceScaleSide::Left,
+                            color: RenderColor::rgba(92, 101, 114, 255),
+                        }
+                    })
+                    .collect();
+                let tick_marks = labels
+                    .iter()
+                    .filter(|tick| {
+                        tick.y >= layout.plot.top as f32 && tick.y <= layout.plot.bottom as f32
+                    })
+                    .map(|tick| {
+                        let left = context.side == crate::price_scale::PriceScaleSide::Left;
+                        AxisTickMarkRender {
+                            start_x: if left {
+                                layout.plot.left as f32
+                            } else {
+                                layout.plot.right as f32
+                            },
+                            start_y: tick.y,
+                            end_x: if left {
+                                (layout.plot.left - 5.0) as f32
+                            } else {
+                                (layout.plot.right + 5.0) as f32
+                            },
+                            end_y: tick.y,
+                            color: RenderColor::rgba(191, 198, 208, 255),
+                            width: 1.0,
+                        }
+                    })
+                    .collect();
+                let current_price_marker = context.last_price.and_then(|price| {
+                    let y =
+                        viewport.price_to_coordinate(price, layout.plot.top, layout.plot.bottom)?;
+                    if !y.is_finite() || y < layout.plot.top || y > layout.plot.bottom {
+                        return None;
+                    }
+                    let scale_value = viewport.price_to_scale_value(price)?;
+                    let label_value = if scale_type == PriceScaleType::Percentage {
+                        scale_value
+                    } else {
+                        price
+                    };
+                    let color = RenderColor::rgba(8, 153, 129, 255);
+                    Some(CurrentPriceMarker {
+                        price,
+                        y: y as f32,
+                        line_start_x: layout.plot.left as f32,
+                        line_end_x: layout.plot.right as f32,
+                        axis_marker_left: rect.left as f32 + 1.0,
+                        axis_marker_right: rect.right as f32 - 1.0,
+                        axis_marker_top: y as f32 - 9.0,
+                        axis_marker_bottom: y as f32 + 9.0,
+                        axis_on_left: context.side == crate::price_scale::PriceScaleSide::Left,
+                        label: if scale_type == PriceScaleType::Percentage {
+                            format_price_axis_label(
+                                label_value,
+                                self.price_tick_size,
+                                self.price_tick_size,
+                                scale_type,
+                            )
+                        } else {
+                            context.price_format.format(label_value).unwrap_or_else(|| {
+                                format_price_axis_label(
+                                    label_value,
+                                    self.price_tick_size,
+                                    self.price_tick_size,
+                                    scale_type,
+                                )
+                            })
+                        },
+                        color,
+                        line_color: RenderColor::rgba(color.red, color.green, color.blue, 150),
+                        line_width: 1.0,
+                        marker_corner_radius: 2,
+                        label_font_size: 11.0,
+                        label_color: RenderColor::rgba(255, 255, 255, 255),
+                    })
+                });
+                Some(PriceAxisRender {
+                    series_id: context.series_id,
+                    scale_id: context.scale_id,
+                    side: context.side,
+                    labels,
+                    tick_values: ticks
+                        .iter()
+                        .map(|tick| {
+                            if scale_type == PriceScaleType::Percentage {
+                                tick.scale_value
+                            } else {
+                                tick.value
+                            }
+                        })
+                        .collect(),
+                    tick_marks,
+                    current_price_marker,
+                })
             })
             .collect();
         let time_axis_tick_marks = time_axis_labels
@@ -1082,7 +1545,7 @@ impl ChartScene<'_> {
             ),
             surface(layout.time_axis, [249, 250, 252, 255]),
         ];
-        if left_price_axis {
+        if left_price_axis_present {
             surfaces.push(surface(
                 crate::layout::Rect::new(
                     layout.full.left,
@@ -1113,13 +1576,33 @@ impl ChartScene<'_> {
                 layout.volume_panel.bottom,
             ),
         ];
-        if left_price_axis {
+        if left_price_axis_present {
             dividers.push(divider(
                 layout.plot.left,
                 layout.plot.top,
                 layout.plot.left,
                 layout.volume_panel.bottom,
             ));
+        }
+        for axis in &layout.left_price_axes {
+            if axis.left > layout.full.left {
+                dividers.push(divider(
+                    axis.left,
+                    layout.plot.top,
+                    axis.left,
+                    layout.volume_panel.bottom,
+                ));
+            }
+        }
+        for axis in &layout.right_price_axes {
+            if axis.right < layout.full.right {
+                dividers.push(divider(
+                    axis.right,
+                    layout.plot.top,
+                    axis.right,
+                    layout.volume_panel.bottom,
+                ));
+            }
         }
         let mut grid_lines = Vec::with_capacity(price_axis_labels.len() + time_axis_labels.len());
         for tick in &price_axis_labels {
@@ -1148,6 +1631,7 @@ impl ChartScene<'_> {
         }
         RenderLayer {
             price_axis_labels,
+            price_axes,
             time_axis_labels,
             volume_axis_labels,
             price_axis_tick_marks,
@@ -1161,6 +1645,7 @@ impl ChartScene<'_> {
         }
     }
 
+    /// Builds overlay output using the supplied axis and localization configuration.
     pub fn build_configured_overlay_layer(
         &self,
         layout: &ChartLayout,
@@ -1169,6 +1654,7 @@ impl ChartScene<'_> {
         Ok(self.build_overlay_layer_with_chart_localization(layout, &localization))
     }
 
+    /// Builds overlay output using host-provided runtime formatter callbacks.
     pub fn build_overlay_layer_with_runtime(
         &self,
         layout: &ChartLayout,
@@ -1243,6 +1729,57 @@ impl ChartScene<'_> {
                 label.text = formatted;
             }
         }
+        for axis in &mut layer.price_axes {
+            let Some(context) = self
+                .price_axis_contexts
+                .iter()
+                .find(|context| context.series_id == axis.series_id)
+            else {
+                continue;
+            };
+            let percentage = context.viewport.price_scale_type() == PriceScaleType::Percentage;
+            let fallback: Vec<String> =
+                axis.labels.iter().map(|label| label.text.clone()).collect();
+            let labels =
+                runtime
+                    .formatters()
+                    .format_price_labels(&axis.tick_values, percentage, &fallback);
+            for (label, formatted) in axis.labels.iter_mut().zip(labels) {
+                label.text = formatted;
+            }
+            if !percentage
+                && !runtime.formatters().has_price_formatter()
+                && !runtime.formatters().has_tickmarks_price_formatter()
+                && let Some(labels) =
+                    series_formatters.format_tickmarks(axis.series_id, &axis.tick_values)
+            {
+                for (label, formatted) in axis.labels.iter_mut().zip(labels) {
+                    label.text = formatted;
+                }
+            }
+            if let Some(marker) = axis.current_price_marker.as_mut() {
+                let value = if percentage {
+                    context
+                        .viewport
+                        .price_to_scale_value(marker.price)
+                        .unwrap_or(marker.price)
+                } else {
+                    marker.price
+                };
+                let fallback = vec![marker.label.clone()];
+                marker.label = runtime
+                    .formatters()
+                    .format_price_labels(&[value], percentage, &fallback)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                if !percentage && !runtime.formatters().has_price_formatter() {
+                    marker.label = series_formatters
+                        .format_price(axis.series_id, value)
+                        .unwrap_or(marker.label.clone());
+                }
+            }
+        }
         if let Some(marker) = layer.current_price_marker.as_mut() {
             let marker_value = if percentage {
                 self.viewport
@@ -1271,6 +1808,36 @@ impl ChartScene<'_> {
                 .ok()
         });
         if let Some(crosshair) = layer.crosshair.as_mut() {
+            for price_label in &mut crosshair.price_labels {
+                let Some(context) = self
+                    .price_axis_contexts
+                    .iter()
+                    .find(|context| context.series_id == price_label.series_id)
+                else {
+                    continue;
+                };
+                let percentage = context.viewport.price_scale_type() == PriceScaleType::Percentage;
+                let value = if percentage {
+                    context
+                        .viewport
+                        .price_to_scale_value(price_label.price)
+                        .unwrap_or(price_label.price)
+                } else {
+                    price_label.price
+                };
+                let fallback = vec![price_label.label.clone()];
+                price_label.label = runtime
+                    .formatters()
+                    .format_price_labels(&[value], percentage, &fallback)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                if !percentage && !runtime.formatters().has_price_formatter() {
+                    price_label.label = series_formatters
+                        .format_price(price_label.series_id, value)
+                        .unwrap_or(price_label.label.clone());
+                }
+            }
             let value = if percentage {
                 self.viewport
                     .price_to_scale_value(crosshair.price)
@@ -1293,10 +1860,12 @@ impl ChartScene<'_> {
         }
         layer
     }
+    /// Replaces locale and formatting options used by subsequent scene builds.
     pub fn set_localization_options(&mut self, options: crate::localization::LocalizationOptions) {
         self.localization = options;
     }
 
+    /// Builds overlay output using the supplied chart localization instance.
     pub fn build_overlay_layer_with_chart_localization(
         &self,
         layout: &ChartLayout,
@@ -1320,6 +1889,7 @@ impl ChartScene<'_> {
         layer.crosshair = self.build_crosshair_render_with_chart_localization(layout, localization);
         layer
     }
+    /// Builds overlay output using the supplied locale-aware formatter.
     pub fn build_overlay_layer_with_localization(
         &self,
         layout: &ChartLayout,
@@ -1329,6 +1899,7 @@ impl ChartScene<'_> {
         layer.crosshair = self.build_crosshair_render_with_formatter(layout, Some(formatter));
         layer
     }
+    /// Builds the current-price line and badge for the primary visible price axis.
     pub fn build_current_price_marker(&self, layout: &ChartLayout) -> Option<CurrentPriceMarker> {
         let candle = self.candlestick_points.last()?;
         let price = candle.close();
@@ -1354,19 +1925,39 @@ impl ChartScene<'_> {
             y: y as f32,
             line_start_x: layout.plot.left as f32,
             line_end_x: layout.plot.right as f32,
-            axis_marker_left: if layout.plot.left > 24.0 {
-                layout.price_axis_left.left as f32 + 1.0
+            axis_marker_left: if self.primary_price_axis_side
+                == crate::price_scale::PriceScaleSide::Left
+            {
+                layout
+                    .left_price_axis(0)
+                    .unwrap_or(layout.price_axis_left)
+                    .left as f32
+                    + 1.0
             } else {
-                layout.price_axis_right.left as f32 + 1.0
+                layout
+                    .right_price_axis(0)
+                    .unwrap_or(layout.price_axis_right)
+                    .left as f32
+                    + 1.0
             },
-            axis_marker_right: if layout.plot.left > 24.0 {
-                layout.plot.left as f32 - 1.0
+            axis_marker_right: if self.primary_price_axis_side
+                == crate::price_scale::PriceScaleSide::Left
+            {
+                layout
+                    .left_price_axis(0)
+                    .unwrap_or(layout.price_axis_left)
+                    .right as f32
+                    - 1.0
             } else {
-                layout.price_axis_right.right as f32 - 1.0
+                layout
+                    .right_price_axis(0)
+                    .unwrap_or(layout.price_axis_right)
+                    .right as f32
+                    - 1.0
             },
             axis_marker_top: y as f32 - 9.0,
             axis_marker_bottom: y as f32 + 9.0,
-            axis_on_left: layout.plot.left > 24.0,
+            axis_on_left: self.primary_price_axis_side == crate::price_scale::PriceScaleSide::Left,
             label: if self.viewport.price_scale_type() == PriceScaleType::Percentage {
                 format_price_axis_label(
                     label_value,
@@ -1393,10 +1984,12 @@ impl ChartScene<'_> {
         })
     }
 
+    /// Builds crosshair lines and labels using the scene default formatting.
     pub fn build_crosshair_render(&self, layout: &ChartLayout) -> Option<CrosshairRender> {
         self.build_crosshair_render_with_formatter(layout, None)
     }
 
+    /// Builds crosshair output using a host-provided time formatter.
     pub fn build_crosshair_render_with_formatter(
         &self,
         layout: &ChartLayout,
@@ -1407,6 +2000,7 @@ impl ChartScene<'_> {
         })
     }
 
+    /// Builds crosshair output using the supplied chart localization instance.
     pub fn build_crosshair_render_with_chart_localization(
         &self,
         layout: &ChartLayout,
@@ -1499,6 +2093,62 @@ impl ChartScene<'_> {
         } else {
             (layout.time_axis.left + layout.time_axis.right) * 0.5
         };
+        let price_labels = self
+            .price_axis_contexts
+            .iter()
+            .filter_map(|context| {
+                let axis_index = context.axis_index;
+                let rect = match context.side {
+                    crate::price_scale::PriceScaleSide::Left => layout.left_price_axis(axis_index),
+                    crate::price_scale::PriceScaleSide::Right => {
+                        layout.right_price_axis(axis_index)
+                    }
+                    crate::price_scale::PriceScaleSide::Overlay => None,
+                }?;
+                let price = context.viewport.price_at_coordinate(
+                    screen.y,
+                    layout.plot.top,
+                    layout.plot.bottom,
+                )?;
+                let scale_type = context.viewport.price_scale_type();
+                let value = if scale_type == PriceScaleType::Percentage {
+                    context
+                        .viewport
+                        .price_to_scale_value(price)
+                        .unwrap_or(price)
+                } else {
+                    price
+                };
+                let label = if scale_type == PriceScaleType::Percentage {
+                    format_price_axis_label(
+                        value,
+                        self.price_tick_size,
+                        self.price_tick_size,
+                        scale_type,
+                    )
+                } else {
+                    context.price_format.format(value).unwrap_or_else(|| {
+                        format_price_axis_label(
+                            value,
+                            context.price_format.resolved_min_move(),
+                            context.price_format.resolved_min_move(),
+                            scale_type,
+                        )
+                    })
+                };
+                Some(CrosshairPriceLabel {
+                    series_id: context.series_id,
+                    scale_id: context.scale_id,
+                    price,
+                    label,
+                    marker_left: rect.left as f32 + 1.0,
+                    marker_right: rect.right as f32 - 1.0,
+                    marker_top: screen.y as f32 - 9.0,
+                    marker_bottom: screen.y as f32 + 9.0,
+                    color: RenderColor::rgba(104, 116, 132, 255),
+                })
+            })
+            .collect();
         Some(CrosshairRender {
             x: screen.x as f32,
             y: screen.y as f32,
@@ -1517,6 +2167,7 @@ impl ChartScene<'_> {
             price,
             index: logical.round().clamp(0.0, (self.candle_count - 1) as f64) as usize,
             price_label,
+            price_labels,
             time_label,
             color: RenderColor::rgba(104, 116, 132, 255),
             line_width: 1.0,
@@ -1526,6 +2177,7 @@ impl ChartScene<'_> {
         })
     }
 
+    /// Builds renderer-neutral candle and volume geometry for the current scene.
     pub fn build_series_layer(&self, layout: &ChartLayout) -> RenderLayer {
         if self.candlestick_points.is_empty()
             || self.histogram_points.len() != self.candlestick_points.len()
@@ -1624,7 +2276,222 @@ mod model_scene_tests {
         assert_eq!(scene.screen_width, 640.0);
         assert_eq!(scene.center_price, 10.5);
         assert_eq!(scene.price_range, 5.0);
+        assert_eq!(scene.price_axis_contexts.len(), 1);
+        let primary_axis = scene.price_axis_contexts[0];
+        assert_eq!(primary_axis.series_id, candle_id);
+        assert_eq!(primary_axis.scale_id, None);
+        assert_eq!(primary_axis.side, crate::price_scale::PriceScaleSide::Right);
+        assert_eq!(primary_axis.last_price, Some(11.0));
+        assert_eq!(primary_axis.viewport.zoom_y(), scene.viewport.zoom_y());
         assert_eq!(scene.viewport.candle_spacing(), 14.0);
+    }
+
+    #[test]
+    fn overlay_layer_builds_independent_default_left_and_right_price_axes() {
+        let candle_id = SeriesId::new(81);
+        let histogram_id = SeriesId::new(82);
+        let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let candle = CandlestickPoint::new(time, 10.0, 12.0, 9.0, 11.0).unwrap();
+        let histogram = HistogramPoint::new(time, 24.0).unwrap();
+        let mut candles = CandlestickSeries::new(candle_id);
+        candles.replace_all([candle]).unwrap();
+        let mut histogram_series = HistogramSeries::new(histogram_id);
+        histogram_series.replace_all([histogram]).unwrap();
+
+        let mut model = ChartModel::new();
+        model.add_series(candles).unwrap();
+        model.add_histogram_series(histogram_series).unwrap();
+        model
+            .assign_series_to_default_scale(histogram_id, crate::price_scale::PriceScaleSide::Left)
+            .unwrap();
+        assert!(model.left_vertical_viewport_mut().set_reference(40.0, 10.0));
+        assert!(model.vertical_viewport_mut().set_reference(10.0, 10.0));
+
+        let mut scene = ChartScene::from_model(
+            &model,
+            candle_id,
+            histogram_id,
+            ChartSceneConfig {
+                screen_width: 800.0,
+                screen_height: 500.0,
+                ..ChartSceneConfig::default()
+            },
+        )
+        .unwrap();
+        let (left_count, right_count) = model.price_axis_counts();
+        let layout =
+            ChartLayout::compute_with_price_axis_counts(800.0, 500.0, left_count, right_count);
+        let layer = scene.build_overlay_layer(&layout);
+
+        assert_eq!(layer.price_axes.len(), 2);
+        let left = layer
+            .price_axes
+            .iter()
+            .find(|axis| axis.side == crate::price_scale::PriceScaleSide::Left)
+            .unwrap();
+        let right = layer
+            .price_axes
+            .iter()
+            .find(|axis| axis.side == crate::price_scale::PriceScaleSide::Right)
+            .unwrap();
+        assert_eq!(left.series_id, histogram_id);
+        assert_eq!(right.series_id, candle_id);
+        assert!(!left.labels.is_empty());
+        assert!(!right.labels.is_empty());
+        assert!(
+            left.labels
+                .iter()
+                .all(|label| label.x < layout.plot.left as f32)
+        );
+        assert!(
+            right
+                .labels
+                .iter()
+                .all(|label| label.x > layout.plot.right as f32)
+        );
+        assert_eq!(left.current_price_marker.as_ref().unwrap().price, 24.0);
+        assert_eq!(right.current_price_marker.as_ref().unwrap().price, 11.0);
+        assert_ne!(
+            left.current_price_marker.as_ref().unwrap().y,
+            right.current_price_marker.as_ref().unwrap().y
+        );
+        let runtime = crate::localization_runtime::ChartLocalizationRuntime::new(
+            crate::localization::LocalizationOptions::default(),
+            crate::localization_runtime::ChartFormatters::new(),
+        )
+        .unwrap()
+        .with_series_price_formatters(
+            crate::localization_runtime::SeriesPriceFormatters::new().with_formatter(
+                histogram_id,
+                1,
+                |value| format!("hist:{value:.1}"),
+            ),
+        );
+        scene.crosshair_pos = Some(ScreenPoint {
+            x: (layout.plot.left + layout.plot.right) * 0.5,
+            y: (layout.plot.top + layout.plot.bottom) * 0.5,
+        });
+        let localized = scene.build_overlay_layer_with_runtime(&layout, &runtime);
+        let crosshair = localized.crosshair.as_ref().unwrap();
+        assert_eq!(crosshair.price_labels.len(), 2);
+        let crosshair_left = crosshair
+            .price_labels
+            .iter()
+            .find(|label| label.series_id == histogram_id)
+            .unwrap();
+        let crosshair_right = crosshair
+            .price_labels
+            .iter()
+            .find(|label| label.series_id == candle_id)
+            .unwrap();
+        assert!(crosshair_left.label.starts_with("hist:"));
+        assert!(!crosshair_right.label.starts_with("hist:"));
+        assert!(crosshair_left.marker_right < layout.plot.left as f32);
+        assert!(crosshair_right.marker_left > layout.plot.right as f32);
+        let localized_left = localized
+            .price_axes
+            .iter()
+            .find(|axis| axis.series_id == histogram_id)
+            .unwrap();
+        assert!(
+            localized_left
+                .labels
+                .iter()
+                .all(|label| label.text.starts_with("hist:"))
+        );
+        assert!(
+            localized_left
+                .current_price_marker
+                .as_ref()
+                .unwrap()
+                .label
+                .starts_with("hist:")
+        );
+    }
+
+    #[test]
+    fn explicit_right_axis_keeps_reserved_default_column_when_default_scale_is_empty() {
+        let candle_id = SeriesId::new(701);
+        let histogram_id = SeriesId::new(702);
+        let right_scale_id = crate::price_scale::PriceScaleId::new(9702);
+        let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let candle = CandlestickPoint::new(time, 10.0, 12.0, 9.0, 11.0).unwrap();
+        let histogram = HistogramPoint::new(time, 24.0).unwrap();
+        let mut candles = CandlestickSeries::new(candle_id);
+        candles.replace_all([candle]).unwrap();
+        let mut histogram_series = HistogramSeries::new(histogram_id);
+        histogram_series.replace_all([histogram]).unwrap();
+
+        let mut model = ChartModel::new();
+        model.add_series(candles).unwrap();
+        model.add_histogram_series(histogram_series).unwrap();
+        model
+            .assign_series_to_default_scale(candle_id, crate::price_scale::PriceScaleSide::Left)
+            .unwrap();
+        model
+            .add_price_scale(crate::price_scale::PriceScale::new(right_scale_id))
+            .unwrap();
+        model
+            .assign_series_to_scale(histogram_id, right_scale_id)
+            .unwrap();
+        assert!(model.left_vertical_viewport_mut().set_reference(10.0, 10.0));
+        assert!(
+            model
+                .overlay_vertical_viewport_mut(right_scale_id)
+                .unwrap()
+                .set_reference(30.0, 20.0)
+        );
+
+        let mut scene = ChartScene::from_model(
+            &model,
+            candle_id,
+            histogram_id,
+            ChartSceneConfig {
+                screen_width: 900.0,
+                screen_height: 600.0,
+                ..ChartSceneConfig::default()
+            },
+        )
+        .unwrap();
+        let (left_count, right_count) = model.price_axis_counts();
+        assert_eq!((left_count, right_count), (1, 2));
+        assert_eq!(scene.price_axis_contexts.len(), 2);
+        let explicit_right = scene
+            .price_axis_contexts
+            .iter()
+            .find(|context| context.series_id == histogram_id)
+            .unwrap();
+        assert_eq!(explicit_right.axis_index, 1);
+
+        let layout =
+            ChartLayout::compute_with_price_axis_counts(900.0, 600.0, left_count, right_count);
+        let layer = scene.build_overlay_layer(&layout);
+        let axis = layer
+            .price_axes
+            .iter()
+            .find(|axis| axis.series_id == histogram_id)
+            .unwrap();
+        let expected_rect = layout.right_price_axis(1).unwrap();
+        assert_eq!(axis.labels[0].x, (expected_rect.left + 9.0) as f32);
+        let marker = axis.current_price_marker.as_ref().unwrap();
+        assert_eq!(marker.axis_marker_left, expected_rect.left as f32 + 1.0);
+        assert_eq!(marker.axis_marker_right, expected_rect.right as f32 - 1.0);
+
+        scene.crosshair_pos = Some(ScreenPoint {
+            x: (layout.plot.left + layout.plot.right) * 0.5,
+            y: (layout.plot.top + layout.plot.bottom) * 0.5,
+        });
+        let crosshair = scene.build_crosshair_render(&layout).unwrap();
+        let crosshair_axis = crosshair
+            .price_labels
+            .iter()
+            .find(|label| label.series_id == histogram_id)
+            .unwrap();
+        assert_eq!(crosshair_axis.marker_left, expected_rect.left as f32 + 1.0);
+        assert_eq!(
+            crosshair_axis.marker_right,
+            expected_rect.right as f32 - 1.0
+        );
     }
 
     #[test]
@@ -1773,6 +2640,22 @@ mod model_scene_tests {
 
         assert_eq!(scene.price_format, first_format);
         assert_ne!(scene.price_format, second_format);
+        assert_eq!(scene.price_axis_contexts.len(), 2);
+        let axis = scene
+            .price_axis_contexts
+            .iter()
+            .find(|axis| axis.scale_id == Some(scale_id))
+            .copied()
+            .expect("explicit scale axis context");
+        assert_eq!(axis.series_id, first_id);
+        assert_eq!(axis.side, crate::price_scale::PriceScaleSide::Right);
+        assert_eq!(axis.last_price, Some(11.0));
+        assert!(
+            scene
+                .price_axis_contexts
+                .iter()
+                .any(|axis| axis.scale_id.is_none() && axis.series_id == volume_id)
+        );
     }
     #[test]
     fn scene_model_constructor_rejects_wrong_series_kinds() {

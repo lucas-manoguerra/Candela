@@ -1,27 +1,38 @@
+//! UTC timestamps, business-day values, and horizontal scale behavior contracts.
+
 use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A UTC timestamp stored as signed Unix milliseconds or seconds, depending on its constructor.
 pub struct UtcTimestamp(i64);
 impl UtcTimestamp {
+    /// Creates a timestamp from Unix seconds.
     pub const fn from_seconds(seconds: i64) -> Self {
         Self(seconds)
     }
+    /// Returns this timestamp as Unix seconds.
     pub const fn as_seconds(self) -> i64 {
         self.0
     }
+    /// Creates a timestamp from Unix milliseconds.
     pub const fn from_milliseconds(milliseconds: i64) -> Self {
         Self(milliseconds.div_euclid(1_000))
     }
+    /// Returns the timestamp in Unix milliseconds when representable.
     pub const fn as_milliseconds(self) -> Option<i64> {
         self.0.checked_mul(1_000)
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A calendar date without a time zone or intraday time component.
+#[allow(missing_docs)]
 pub struct BusinessDay {
     year: u16,
     month: u8,
     day: u8,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Validation failures for a calendar business day.
+#[allow(missing_docs)]
 pub enum BusinessDayError {
     YearOutOfRange,
     MonthOutOfRange,
@@ -38,6 +49,7 @@ impl fmt::Display for BusinessDayError {
 }
 impl std::error::Error for BusinessDayError {}
 impl BusinessDay {
+    /// Creates a validated calendar day and rejects invalid month or day values.
     pub fn new(year: u16, month: u8, day: u8) -> Result<Self, BusinessDayError> {
         if !(1..=9999).contains(&year) {
             return Err(BusinessDayError::YearOutOfRange);
@@ -56,21 +68,27 @@ impl BusinessDay {
         }
         Ok(Self { year, month, day })
     }
+    /// Returns the four-digit calendar year.
     pub const fn year(self) -> u16 {
         self.year
     }
+    /// Returns the one-based calendar month.
     pub const fn month(self) -> u8 {
         self.month
     }
+    /// Returns the one-based day of the month.
     pub const fn day(self) -> u8 {
         self.day
     }
+    /// Returns whether the supplied year follows the Gregorian leap-year rule.
     pub const fn is_leap_year(year: u16) -> bool {
         year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
     }
+    /// Returns midnight at the start of this day in UTC milliseconds.
     pub fn midnight_utc_ms(self) -> i64 {
         days_from_civil(self.year as i64, self.month as i64, self.day as i64) * 86_400_000
     }
+    /// Parses a calendar date in ISO 8601 year-month-day form.
     pub fn parse_iso(value: &str) -> Result<Self, BusinessDayError> {
         let bytes = value.as_bytes();
         if bytes.len() != 10
@@ -101,17 +119,22 @@ impl fmt::Display for BusinessDay {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A chart time represented either as a UTC timestamp or a calendar business day.
+#[allow(missing_docs)]
 pub enum ChartTime {
     UtcTimestamp(UtcTimestamp),
     BusinessDay(BusinessDay),
 }
 impl ChartTime {
+    /// Creates chart time from a Unix timestamp in seconds.
     pub const fn timestamp(seconds: i64) -> Self {
         Self::UtcTimestamp(UtcTimestamp::from_seconds(seconds))
     }
+    /// Creates chart time from a validated calendar business day.
     pub const fn business_day(day: BusinessDay) -> Self {
         Self::BusinessDay(day)
     }
+    /// Returns the normalized UTC millisecond timestamp when the time has one.
     pub fn normalized_utc_ms(self) -> Option<i64> {
         match self {
             Self::UtcTimestamp(value) => value.as_milliseconds(),
@@ -119,12 +142,18 @@ impl ChartTime {
         }
     }
 }
+/// Strategy contract that maps application time values to an ordered horizontal-scale key.
+#[allow(missing_docs)]
 pub trait HorizontalScaleBehavior: Send + Sync {
+    /// Application time value accepted by this scale behavior.
     type Time: Clone + Send + Sync;
+    /// Ordered key used to merge and index application time values.
     type Key: Clone + Ord + Send + Sync;
+    /// Converts an application time value into its ordered scale key.
     fn key(&self, time: &Self::Time) -> Result<Self::Key, String>;
 }
 #[derive(Debug, Clone, Copy, Default)]
+/// Default horizontal scale behavior for UTC millisecond timestamps.
 pub struct UtcTimeScaleBehavior;
 impl HorizontalScaleBehavior for UtcTimeScaleBehavior {
     type Time = ChartTime;
@@ -213,6 +242,8 @@ mod tests {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
+/// Ordered time-axis tick granularity used to select date and time labels.
+#[allow(missing_docs)]
 pub enum TickMarkWeight {
     LessThanSecond = 0,
     Second = 10,
@@ -228,6 +259,7 @@ pub enum TickMarkWeight {
     Year = 70,
 }
 impl TickMarkWeight {
+    /// Returns the coarsest tick weight in a non-empty set.
     pub fn max_for_marks(weights: &[Self]) -> Option<Self> {
         let mut max = *weights.iter().max()?;
         if max > Self::Hour1 && max < Self::Day {
@@ -236,6 +268,7 @@ impl TickMarkWeight {
         Some(max)
     }
 }
+/// Classifies the calendar/time difference between adjacent UTC timestamps.
 pub fn tick_mark_weight_between(previous: UtcTimestamp, current: UtcTimestamp) -> TickMarkWeight {
     tick_mark_weight_between_milliseconds(
         previous.as_seconds().saturating_mul(1_000),
@@ -275,6 +308,7 @@ pub(crate) fn tick_mark_weight_between_milliseconds(
     }
     TickMarkWeight::LessThanSecond
 }
+/// Computes tick granularity weights for an ordered timestamp slice.
 pub fn fill_tick_mark_weights(times: &[UtcTimestamp], start_index: usize) -> Vec<TickMarkWeight> {
     let mut weights = vec![TickMarkWeight::LessThanSecond; times.len()];
     if times.is_empty() || start_index >= times.len() {

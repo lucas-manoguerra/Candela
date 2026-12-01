@@ -1,3 +1,5 @@
+//! Visible-data range calculation for candlestick and histogram price series.
+
 use crate::chart_model::ChartModel;
 use crate::logical_range::LogicalRange;
 use crate::price_scale::{PriceScaleId, PriceScaleRange, PriceScaleRangeError};
@@ -6,6 +8,8 @@ use crate::series::SeriesId;
 use crate::series_collection::{ChartSeriesRef, SeriesCollection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Policy that selects which candlestick values contribute to a visible price range.
+#[allow(missing_docs)]
 pub enum CandlestickAutoscaleMode {
     #[default]
     HighLow,
@@ -13,12 +17,16 @@ pub enum CandlestickAutoscaleMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Outcome of a visible-data price range calculation.
+#[allow(missing_docs)]
 pub enum AutoscaleResult {
     Range(PriceScaleRange),
     Empty,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Errors returned when visible series data cannot produce a valid price range.
+#[allow(missing_docs)]
 pub enum AutoscaleError {
     NonFiniteHistogramBaseline,
     RangeOverflow,
@@ -33,6 +41,7 @@ impl From<PriceScaleRangeError> for AutoscaleError {
     }
 }
 
+/// Calculates the price range of all supported series intersecting a logical visible range.
 pub fn calculate_visible_price_range(
     collection: &SeriesCollection,
     visible_range: LogicalRange,
@@ -48,6 +57,7 @@ pub fn calculate_visible_price_range(
     )
 }
 
+/// Calculates a visible price range from candlestick observations only.
 pub fn calculate_visible_candlestick_price_range(
     collection: &SeriesCollection,
     visible_range: LogicalRange,
@@ -64,6 +74,7 @@ pub fn calculate_visible_candlestick_price_range(
     )
 }
 
+/// Calculates the visible range for series assigned to a specific explicit price scale.
 pub fn calculate_visible_price_range_for_chart_model(
     model: &ChartModel,
     scale_id: PriceScaleId,
@@ -81,6 +92,7 @@ pub fn calculate_visible_price_range_for_chart_model(
     )
 }
 
+/// Calculates the visible range for one overlay price scale.
 pub fn calculate_visible_price_range_for_overlay_scale(
     model: &ChartModel,
     scale_id: crate::price_scale::PriceScaleId,
@@ -106,6 +118,7 @@ pub fn calculate_visible_price_range_for_overlay_scale(
     )
 }
 
+/// Calculates the visible range for the selected default left or right price scale.
 pub fn calculate_visible_price_range_for_default_scale(
     model: &ChartModel,
     side: crate::price_scale::PriceScaleSide,

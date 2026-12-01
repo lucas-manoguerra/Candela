@@ -1,3 +1,5 @@
+//! Tick generation and label formatting for price, time, and volume axes.
+
 use crate::price_scale::PriceScaleType;
 use crate::scene::ChartViewportSnapshot;
 use crate::series::CandlestickPoint;
@@ -168,38 +170,77 @@ pub fn price_axis_ticks(config: PriceAxisConfig) -> Vec<PriceAxisTick> {
             else {
                 return Vec::new();
             };
-            if min_price <= 0.0 || max_price <= min_price {
+            if max_price < min_price {
                 return Vec::new();
             }
-            let first = min_price.log10().floor() as i32 - 1;
-            let last = max_price.log10().ceil() as i32 + 1;
-            let count = (last - first + 1).max(1) as usize;
-            let stride = count.div_ceil(target_ticks.max(1)).max(1);
-            for exponent in (first..=last).step_by(stride) {
-                let decade = 10.0_f64.powi(exponent);
-                if !decade.is_finite() || decade <= 0.0 {
-                    continue;
-                }
-                for multiplier in [1.0, 2.0, 5.0] {
-                    let price = decade * multiplier;
-                    let Some(scale_value) = config
-                        .scale_type
-                        .to_scale_value(price, config.percentage_base)
-                    else {
-                        continue;
-                    };
-                    if scale_value < min_visible - 1e-10 || scale_value > max_visible + 1e-10 {
-                        continue;
-                    }
+
+            let min_magnitude = [min_price.abs(), max_price.abs()]
+                .into_iter()
+                .filter(|value| *value > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            let max_magnitude = min_price.abs().max(max_price.abs());
+            if !min_magnitude.is_finite() || !max_magnitude.is_finite() || max_magnitude <= 0.0 {
+                if min_price <= 0.0 && max_price >= 0.0 {
                     ticks.push(PriceAxisTick {
-                        value: price,
-                        scale_value,
-                        coordinate: coordinate(scale_value),
+                        value: 0.0,
+                        scale_value: 0.0,
+                        coordinate: coordinate(0.0),
                         label_step: config.minimum_tick,
                     });
                 }
+                return ticks;
+            }
+
+            let first = min_magnitude.log10().floor() as i32 - 1;
+            let last = max_magnitude.log10().ceil() as i32 + 1;
+            let count = (last - first + 1).max(1) as usize;
+            let stride = count.div_ceil(target_ticks.max(1)).max(1);
+            let signs: &[f64] = if min_price < 0.0 && max_price > 0.0 {
+                &[-1.0, 1.0]
+            } else if max_price <= 0.0 {
+                &[-1.0]
+            } else {
+                &[1.0]
+            };
+            if min_price <= 0.0 && max_price >= 0.0 {
+                ticks.push(PriceAxisTick {
+                    value: 0.0,
+                    scale_value: 0.0,
+                    coordinate: coordinate(0.0),
+                    label_step: config.minimum_tick,
+                });
+            }
+            for sign in signs {
+                for exponent in (first..=last).step_by(stride) {
+                    let decade = 10.0_f64.powi(exponent);
+                    if !decade.is_finite() || decade <= 0.0 {
+                        continue;
+                    }
+                    for multiplier in [1.0, 2.0, 5.0] {
+                        let price = sign * decade * multiplier;
+                        if price < min_price || price > max_price {
+                            continue;
+                        }
+                        let Some(scale_value) = config
+                            .scale_type
+                            .to_scale_value(price, config.percentage_base)
+                        else {
+                            continue;
+                        };
+                        if scale_value < min_visible - 1e-10 || scale_value > max_visible + 1e-10 {
+                            continue;
+                        }
+                        ticks.push(PriceAxisTick {
+                            value: price,
+                            scale_value,
+                            coordinate: coordinate(scale_value),
+                            label_step: config.minimum_tick,
+                        });
+                    }
+                }
             }
             ticks.sort_by(|a, b| a.scale_value.total_cmp(&b.scale_value));
+            ticks.dedup_by(|a, b| (a.scale_value - b.scale_value).abs() <= 1e-12);
         }
     }
     ticks
@@ -459,6 +500,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn logarithmic_ticks_cover_negative_zero_and_positive_prices() {
+        let ticks = price_axis_ticks(PriceAxisConfig {
+            top: 0.0,
+            bottom: 600.0,
+            center_price: 0.0,
+            offset: 0.0,
+            price_range: 12.0,
+            zoom: 0.9,
+            minimum_tick: 0.01,
+            scale_type: PriceScaleType::Logarithmic,
+            inverted: false,
+            percentage_base: None,
+        });
+        assert!(!ticks.is_empty());
+        assert!(
+            ticks
+                .windows(2)
+                .all(|pair| pair[0].scale_value < pair[1].scale_value)
+        );
+        assert!(ticks.iter().any(|tick| tick.value < 0.0));
+        assert!(ticks.iter().any(|tick| tick.value == 0.0));
+        assert!(ticks.iter().any(|tick| tick.value > 0.0));
+        assert!(ticks.iter().all(|tick| tick.coordinate.is_finite()));
+    }
     #[test]
     fn price_tick_span_respects_base_minimum_movement() {
         let decimal_base = price_tick_span(1.0, 0.0, 0.0001, 100.0);

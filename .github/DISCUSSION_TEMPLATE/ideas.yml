@@ -1,0 +1,21 @@
+title: Ideas and proposals
+body:
+  - type: markdown
+    attributes:
+      value: Share the user problem and the outcome you would like to achieve.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: References and alternatives

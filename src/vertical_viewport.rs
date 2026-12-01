@@ -1,6 +1,9 @@
+//! Vertical price navigation, scale transforms, autoscaling, and coordinate mapping.
+
 use crate::price_scale::PriceScaleType;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Vertical price navigation state, including automatic range, margins, inversion, and scale transforms.
 pub struct VerticalViewport {
     zoom: f64,
     offset: f64,
@@ -18,6 +21,9 @@ pub struct VerticalViewport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Errors returned when vertical viewport configuration is invalid.
+/// Errors returned when vertical viewport configuration is invalid.
+#[allow(missing_docs)]
 pub enum VerticalViewportError {
     InvalidZoom,
     InvalidMargins,
@@ -28,12 +34,18 @@ pub enum VerticalViewportError {
 }
 
 impl VerticalViewport {
+    /// Default vertical zoom factor.
     pub const DEFAULT_ZOOM: f64 = 1.0;
+    /// Default minimum vertical zoom factor.
     pub const DEFAULT_MIN_ZOOM: f64 = 0.1;
+    /// Default maximum vertical zoom factor.
     pub const DEFAULT_MAX_ZOOM: f64 = 10.0;
+    /// Default proportional margin around the autoscaled price range.
     pub const DEFAULT_MARGIN: f64 = 0.05;
+    /// Maximum proportional margin accepted by the viewport.
     pub const MAX_MARGIN: f64 = 0.45;
 
+    /// Creates a viewport with default zoom, range, margins, and scale mode.
     pub fn new() -> Self {
         Self {
             zoom: Self::DEFAULT_ZOOM,
@@ -52,31 +64,40 @@ impl VerticalViewport {
         }
     }
 
+    /// Returns the current vertical zoom factor.
     pub const fn zoom(&self) -> f64 {
         self.zoom
     }
+    /// Returns the current vertical offset in scale-space units.
     pub const fn offset(&self) -> f64 {
         self.offset
     }
+    /// Returns the minimum and maximum allowed zoom factors.
     pub const fn zoom_limits(&self) -> (f64, f64) {
         (self.min_zoom, self.max_zoom)
     }
+    /// Returns the minimum allowed zoom factor.
     pub const fn min_zoom(&self) -> f64 {
         self.min_zoom
     }
+    /// Returns the maximum allowed zoom factor.
     pub const fn max_zoom(&self) -> f64 {
         self.max_zoom
     }
+    /// Returns the reference price range and center used by the viewport.
     pub const fn reference(&self) -> (f64, f64) {
         (self.range, self.center)
     }
+    /// Returns the reference price range span.
     pub const fn range(&self) -> f64 {
         self.range
     }
+    /// Returns the center of the reference price range.
     pub const fn center(&self) -> f64 {
         self.center
     }
 
+    /// Sets a finite reference range and center for vertical mapping.
     pub fn set_reference(&mut self, range: f64, center: f64) -> bool {
         if !range.is_finite() || range <= 0.0 || !center.is_finite() {
             return false;
@@ -85,25 +106,32 @@ impl VerticalViewport {
         self.center = center;
         true
     }
+    /// Returns whether the viewport is currently in automatic scale mode.
     pub const fn is_auto_scaled(&self) -> bool {
         self.auto_scale
     }
+    /// Returns whether manual vertical navigation is locked.
     pub const fn is_locked(&self) -> bool {
         self.locked
     }
+    /// Returns whether the vertical price direction is inverted.
     pub const fn is_inverted(&self) -> bool {
         self.inverted
     }
+    /// Returns proportional top and bottom margins.
     pub const fn margins(&self) -> (f64, f64) {
         (self.top_margin, self.bottom_margin)
     }
+    /// Returns the active price scale transform.
     pub const fn scale_type(&self) -> PriceScaleType {
         self.scale_type
     }
+    /// Returns the percentage reference price, if configured.
     pub const fn percentage_base(&self) -> Option<f64> {
         self.percentage_base
     }
 
+    /// Sets the minimum and maximum allowed zoom factors.
     pub fn set_zoom_limits(&mut self, min: f64, max: f64) -> Result<(), VerticalViewportError> {
         if !min.is_finite() || !max.is_finite() || min <= 0.0 || max < min {
             return Err(VerticalViewportError::InvalidZoom);
@@ -114,6 +142,7 @@ impl VerticalViewport {
         Ok(())
     }
 
+    /// Sets the vertical zoom factor within the configured limits.
     pub fn set_zoom(&mut self, zoom: f64) -> bool {
         if !zoom.is_finite() || zoom <= 0.0 {
             return false;
@@ -123,6 +152,7 @@ impl VerticalViewport {
         true
     }
 
+    /// Sets the vertical offset in scale-space units.
     pub fn set_offset(&mut self, offset: f64) -> bool {
         if !offset.is_finite() {
             return false;
@@ -132,6 +162,7 @@ impl VerticalViewport {
         true
     }
 
+    /// Changes zoom while preserving the current automatic-scale reference.
     pub fn set_zoom_preserving_auto_scale(&mut self, zoom: f64) -> bool {
         if !zoom.is_finite() || zoom <= 0.0 {
             return false;
@@ -140,6 +171,7 @@ impl VerticalViewport {
         true
     }
 
+    /// Changes offset while preserving the current automatic-scale reference.
     pub fn set_offset_preserving_auto_scale(&mut self, offset: f64) -> bool {
         if !offset.is_finite() {
             return false;
@@ -148,6 +180,7 @@ impl VerticalViewport {
         true
     }
 
+    /// Enables or disables automatic range fitting.
     pub fn set_auto_scale(&mut self, enabled: bool) {
         self.auto_scale = enabled;
         if enabled {
@@ -155,9 +188,11 @@ impl VerticalViewport {
         }
     }
 
+    /// Enables or disables manual vertical navigation.
     pub fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
     }
+    /// Enables or disables vertical price-axis inversion.
     pub fn set_inverted(&mut self, inverted: bool) {
         if self.inverted == inverted {
             return;
@@ -174,6 +209,7 @@ impl VerticalViewport {
         }
     }
 
+    /// Sets proportional top and bottom margins.
     pub fn set_margins(&mut self, top: f64, bottom: f64) -> Result<(), VerticalViewportError> {
         if !top.is_finite()
             || !bottom.is_finite()
@@ -192,6 +228,7 @@ impl VerticalViewport {
         Ok(())
     }
 
+    /// Sets the positive finite reference price for percentage mode.
     pub fn set_percentage_base(&mut self, base: f64) -> Result<(), VerticalViewportError> {
         if !base.is_finite() || base <= 0.0 {
             return Err(VerticalViewportError::InvalidPercentageBase);
@@ -208,6 +245,7 @@ impl VerticalViewport {
         Ok(())
     }
 
+    /// Changes the price transform and validates any required reference base.
     pub fn set_scale_type(
         &mut self,
         scale_type: PriceScaleType,
@@ -225,15 +263,18 @@ impl VerticalViewport {
         Ok(())
     }
 
+    /// Converts a market price into the active scale domain.
     pub fn to_scale_value(&self, value: f64) -> Option<f64> {
         self.scale_type.to_scale_value(value, self.percentage_base)
     }
 
+    /// Converts an active scale-domain value back into a market price.
     pub fn from_scale_value(&self, value: f64) -> Option<f64> {
         self.scale_type
             .from_scale_value(value, self.percentage_base)
     }
 
+    /// Updates the automatic visible price range from finite market bounds.
     pub fn update_auto_range(&mut self, min: f64, max: f64) -> bool {
         if !self.auto_scale || !min.is_finite() || !max.is_finite() || max < min {
             return false;
@@ -264,6 +305,7 @@ impl VerticalViewport {
         changed
     }
 
+    /// Maps a market price to a vertical pixel coordinate.
     pub fn value_to_coordinate(&self, value: f64, top: f64, bottom: f64) -> Option<f64> {
         let value = self.to_scale_value(value)?;
         let (min, max) = self.coordinate_range()?;
@@ -281,6 +323,7 @@ impl VerticalViewport {
         y.is_finite().then_some(y)
     }
 
+    /// Maps a vertical pixel coordinate back to a market price.
     pub fn coordinate_to_value(&self, y: f64, top: f64, bottom: f64) -> Option<f64> {
         if !y.is_finite() {
             return None;
@@ -296,6 +339,7 @@ impl VerticalViewport {
         self.from_scale_value(scaled)
     }
 
+    /// Zooms around a normalized vertical anchor while preserving its price.
     pub fn zoom_to_at(&mut self, zoom: f64, anchor: f64) -> bool {
         if self.locked
             || !zoom.is_finite()
@@ -316,6 +360,7 @@ impl VerticalViewport {
         true
     }
 
+    /// Pans the visible price range by a vertical pixel delta.
     pub fn pan_by_pixels(&mut self, delta_y: f64, height: f64) -> bool {
         if self.locked || !delta_y.is_finite() || !height.is_finite() || height <= 0.0 {
             return false;
@@ -330,6 +375,7 @@ impl VerticalViewport {
         true
     }
 
+    /// Restores the default vertical viewport state.
     pub fn reset(&mut self) {
         *self = Self::new();
     }
@@ -527,18 +573,18 @@ mod tests {
     }
 
     #[test]
-    fn logarithmic_scale_round_trips_positive_values() {
+    fn logarithmic_scale_round_trips_signed_values() {
         let mut viewport = VerticalViewport::new();
         viewport
             .set_scale_type(PriceScaleType::Logarithmic)
             .unwrap();
-        assert!(viewport.update_auto_range(1.0, 1_000.0));
-        for value in [1.0, 2.5, 10.0, 125.0, 1_000.0] {
+        assert!(viewport.update_auto_range(-1_000.0, 1_000.0));
+        for value in [-1_000.0, -125.0, -2.5, 0.0, 1.0, 2.5, 10.0, 125.0, 1_000.0] {
             let y = viewport.value_to_coordinate(value, 0.0, 600.0).unwrap();
             let restored = viewport.coordinate_to_value(y, 0.0, 600.0).unwrap();
-            assert!((restored - value).abs() / value < 1e-10);
+            assert!((restored - value).abs() <= value.abs().max(1.0) * 1e-10);
         }
-        assert!(viewport.value_to_coordinate(0.0, 0.0, 600.0).is_none());
+        assert!(viewport.value_to_coordinate(-10.0, 0.0, 600.0).is_some());
     }
 
     #[test]

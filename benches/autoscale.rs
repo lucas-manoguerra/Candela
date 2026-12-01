@@ -1,15 +1,15 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
 
-use apex_chart::autoscale::{
+use candela_chart::autoscale::{
     CandlestickAutoscaleMode, calculate_visible_price_range_for_chart_model,
 };
-use apex_chart::chart_model::ChartModel;
-use apex_chart::histogram::{HistogramPoint, HistogramSeries};
-use apex_chart::logical_range::LogicalRange;
-use apex_chart::price_scale::{PriceScale, PriceScaleId};
-use apex_chart::series::{CandlestickPoint, CandlestickSeries, SeriesId};
-use apex_chart::time_point::TimePoint;
+use candela_chart::chart_model::ChartModel;
+use candela_chart::histogram::{HistogramPoint, HistogramSeries};
+use candela_chart::logical_range::LogicalRange;
+use candela_chart::price_scale::{PriceScale, PriceScaleId};
+use candela_chart::series::{CandlestickPoint, CandlestickSeries, SeriesId};
+use candela_chart::time_point::TimePoint;
 
 const CANDLESTICK_SERIES_ID: SeriesId = SeriesId::new(1);
 const HISTOGRAM_SERIES_ID: SeriesId = SeriesId::new(2);

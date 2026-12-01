@@ -1,0 +1,16 @@
+title: Show and tell
+body:
+  - type: textarea
+    id: project
+    attributes:
+      label: What did you build?
+    validations:
+      required: true
+  - type: textarea
+    id: integration
+    attributes:
+      label: How does it use Candela?
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Lessons or feedback

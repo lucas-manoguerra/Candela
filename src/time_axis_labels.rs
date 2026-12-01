@@ -1,3 +1,5 @@
+//! Composition of visible time ticks, formatting, coordinates, and edge layout.
+
 use std::collections::HashSet;
 
 use crate::tick_mark_formatter::{TickMarkFormatOptions, TickMarkFormatter};

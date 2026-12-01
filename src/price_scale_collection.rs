@@ -1,7 +1,11 @@
+//! Registry and series assignment management for independent price scales.
+
 use crate::price_scale::{PriceScale, PriceScaleId};
 use crate::series::SeriesId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Errors returned when registering, assigning, or removing explicit price scales.
+#[allow(missing_docs)]
 pub enum PriceScaleCollectionError {
     DuplicatePriceScaleId(PriceScaleId),
     UnknownPriceScaleId(PriceScaleId),
@@ -15,6 +19,7 @@ pub struct PriceScaleCollection {
 }
 
 impl PriceScaleCollection {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -45,6 +50,7 @@ impl PriceScaleCollection {
         self.scales.iter().find(|scale| scale.id() == id)
     }
 
+    #[cfg(test)]
     pub fn scale_mut(&mut self, id: PriceScaleId) -> Option<&mut PriceScale> {
         self.scales.iter_mut().find(|scale| scale.id() == id)
     }
@@ -100,10 +106,12 @@ impl PriceScaleCollection {
         self.scales.iter()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.scales.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.scales.is_empty()
     }

@@ -1,33 +1,133 @@
+//! Price scale identity, modes, transforms, and logarithmic conversion.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Stable caller-defined identity for an explicit price scale.
 pub struct PriceScaleId(u64);
 
 impl PriceScaleId {
+    /// Creates a price scale identifier from a caller-provided integer.
     pub const fn new(value: u64) -> Self {
         Self(value)
     }
 
+    /// Returns the integer value used to identify this scale.
     pub const fn value(self) -> u64 {
         self.0
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+/// Signed logarithmic conversion parameters shared by price and coordinate transforms.
+pub struct LogFormula {
+    logical_offset: f64,
+    coord_offset: f64,
+}
+
+impl LogFormula {
+    /// Default logical offset used by the signed logarithmic transform.
+    pub const DEFAULT_LOGICAL_OFFSET: f64 = 4.0;
+    /// Default coordinate offset used by the signed logarithmic transform.
+    pub const DEFAULT_COORD_OFFSET: f64 = 0.0001;
+    /// Returns the default logarithmic conversion formula.
+    pub const fn default_formula() -> Self {
+        Self {
+            logical_offset: Self::DEFAULT_LOGICAL_OFFSET,
+            coord_offset: Self::DEFAULT_COORD_OFFSET,
+        }
+    }
+    /// Derives a logarithmic formula suited to a finite visible price range.
+    pub fn for_price_range(min: f64, max: f64) -> Option<Self> {
+        if !min.is_finite() || !max.is_finite() || max < min {
+            return None;
+        }
+        let diff = (max - min).abs();
+        if !diff.is_finite() {
+            return None;
+        }
+        if diff >= 1.0 || diff < 1e-15 {
+            return Some(Self::default_formula());
+        }
+        let logical_offset = Self::DEFAULT_LOGICAL_OFFSET + diff.log10().abs().ceil();
+        let coord_offset = 10.0_f64.powf(-logical_offset);
+        (logical_offset.is_finite() && coord_offset.is_finite() && coord_offset > 0.0).then_some(
+            Self {
+                logical_offset,
+                coord_offset,
+            },
+        )
+    }
+    /// Returns the additive offset in the logarithmic domain.
+    pub const fn logical_offset(self) -> f64 {
+        self.logical_offset
+    }
+    /// Returns the additive offset in the price domain.
+    pub const fn coord_offset(self) -> f64 {
+        self.coord_offset
+    }
+    /// Converts a signed market price into the logarithmic domain.
+    pub fn to_log(self, price: f64) -> Option<f64> {
+        if !price.is_finite() {
+            return None;
+        }
+        let magnitude = price.abs();
+        if magnitude < 1e-15 {
+            return Some(0.0);
+        }
+        let transformed = (magnitude + self.coord_offset).log10() + self.logical_offset;
+        let value = if price < 0.0 {
+            -transformed
+        } else {
+            transformed
+        };
+        value.is_finite().then_some(value)
+    }
+    /// Converts a signed logarithmic coordinate back into a market price.
+    pub fn from_log(self, logical: f64) -> Option<f64> {
+        if !logical.is_finite() {
+            return None;
+        }
+        let magnitude = logical.abs();
+        if magnitude < 1e-15 {
+            return Some(0.0);
+        }
+        let transformed = 10.0_f64.powf(magnitude - self.logical_offset) - self.coord_offset;
+        let value = if logical < 0.0 {
+            -transformed
+        } else {
+            transformed
+        };
+        value.is_finite().then_some(value)
+    }
+}
+
+impl Default for LogFormula {
+    fn default() -> Self {
+        Self::default_formula()
+    }
+}
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Mathematical transform used to map market prices into scale coordinates.
 pub enum PriceScaleType {
     #[default]
+    /// Uses untransformed market prices.
+    /// Uses linear price coordinates.
     Linear,
+    /// Uses the signed logarithmic transform.
     Logarithmic,
+    /// Expresses prices as percentage change from a positive base.
+    /// Uses percentage coordinates relative to the configured base.
     Percentage,
 }
 
 impl PriceScaleType {
+    /// Converts a market price into this scale type's coordinate domain.
     pub fn to_scale_value(self, price: f64, percentage_base: Option<f64>) -> Option<f64> {
         if !price.is_finite() {
             return None;
         }
         let value = match self {
             Self::Linear => price,
-            Self::Logarithmic if price > 0.0 => price.ln(),
-            Self::Logarithmic => return None,
+            Self::Logarithmic => return LogFormula::default_formula().to_log(price),
             Self::Percentage => {
                 let base = percentage_base.filter(|base| base.is_finite() && *base > 0.0)?;
                 (price / base - 1.0) * 100.0
@@ -36,50 +136,65 @@ impl PriceScaleType {
         value.is_finite().then_some(value)
     }
 
+    /// Converts a scale-domain value back into a market price.
     pub fn from_scale_value(self, value: f64, percentage_base: Option<f64>) -> Option<f64> {
         if !value.is_finite() {
             return None;
         }
         let price = match self {
             Self::Linear => value,
-            Self::Logarithmic => value.exp(),
+            Self::Logarithmic => return LogFormula::default_formula().from_log(value),
             Self::Percentage => {
                 let base = percentage_base.filter(|base| base.is_finite() && *base > 0.0)?;
                 base * (1.0 + value / 100.0)
             }
         };
-        (price.is_finite() && (self != Self::Logarithmic || price > 0.0)).then_some(price)
+        price.is_finite().then_some(price)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Display mode applied to a price scale.
 pub enum PriceScaleMode {
     #[default]
+    /// Uses untransformed market prices.
+    /// Uses linear price coordinates.
     Linear,
+    /// Expresses prices as percentage change from a positive base.
+    /// Uses percentage coordinates relative to the configured base.
     Percentage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Placement policy for a price scale relative to the plot.
 pub enum PriceScaleSide {
+    /// Places the price axis on the left side of the plot.
     Left,
     #[default]
+    /// Places the price axis on the right side of the plot.
     Right,
+    /// Uses an independent scale without reserving a visible axis column.
     Overlay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Validation failures for a price range.
+/// Validation failures for a price range.
+#[allow(missing_docs)]
 pub enum PriceScaleRangeError {
     NonFiniteValue,
     InvalidBounds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Finite ordered market price bounds.
 pub struct PriceScaleRange {
     min: f64,
     max: f64,
 }
 
 impl PriceScaleRange {
+    /// Creates a finite ordered price range.
     pub fn new(min: f64, max: f64) -> Result<Self, PriceScaleRangeError> {
         if !min.is_finite() || !max.is_finite() {
             return Err(PriceScaleRangeError::NonFiniteValue);
@@ -90,14 +205,17 @@ impl PriceScaleRange {
         Ok(Self { min, max })
     }
 
+    /// Returns the minimum market price.
     pub const fn min(self) -> f64 {
         self.min
     }
 
+    /// Returns the maximum market price.
     pub const fn max(self) -> f64 {
         self.max
     }
 
+    /// Returns the difference between the maximum and minimum prices.
     pub fn span(self) -> f64 {
         self.max - self.min
     }
@@ -116,6 +234,9 @@ impl PriceScaleRange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Errors returned when configuring or transforming a price scale.
+/// Errors returned when configuring or transforming a price scale.
+#[allow(missing_docs)]
 pub enum PriceScaleError {
     InvalidPercentageBase,
     MissingPercentageBase,
@@ -125,6 +246,7 @@ pub enum PriceScaleError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Independent price-axis state, including range, mode, margins, and placement.
 pub struct PriceScale {
     id: PriceScaleId,
     mode: PriceScaleMode,
@@ -138,9 +260,12 @@ pub struct PriceScale {
 }
 
 impl PriceScale {
+    /// Default proportional margin reserved above and below the price range.
     pub const DEFAULT_MARGIN: f64 = 0.05;
+    /// Maximum proportional margin accepted by a price scale.
     pub const MAX_MARGIN: f64 = 0.45;
 
+    /// Creates an independent linear price scale with the supplied identity.
     pub fn new(id: PriceScaleId) -> Self {
         Self {
             id,
@@ -155,34 +280,42 @@ impl PriceScale {
         }
     }
 
+    /// Returns the stable identity of this price scale.
     pub const fn id(&self) -> PriceScaleId {
         self.id
     }
 
+    /// Returns the current price scale mode.
     pub const fn mode(&self) -> PriceScaleMode {
         self.mode
     }
 
+    /// Returns the side or overlay placement of this scale.
     pub const fn side(&self) -> PriceScaleSide {
         self.side
     }
 
+    /// Returns the current market price range.
     pub const fn range(&self) -> PriceScaleRange {
         self.range
     }
 
+    /// Returns the base price used by percentage mode, if configured.
     pub const fn percentage_base(&self) -> Option<f64> {
         self.percentage_base
     }
 
+    /// Returns the top and bottom margins as fractions of the plot height.
     pub const fn margins(&self) -> (f64, f64) {
         (self.top_margin, self.bottom_margin)
     }
 
+    /// Returns whether the vertical price direction is inverted.
     pub const fn inverted(&self) -> bool {
         self.inverted
     }
 
+    /// Changes the scale mode and validates required percentage configuration.
     pub fn set_mode(&mut self, mode: PriceScaleMode) -> Result<(), PriceScaleError> {
         if mode == PriceScaleMode::Percentage && self.percentage_base.is_none() {
             return Err(PriceScaleError::MissingPercentageBase);
@@ -191,23 +324,28 @@ impl PriceScale {
         Ok(())
     }
 
+    /// Changes the visible side or overlay placement of this scale.
     pub fn set_side(&mut self, side: PriceScaleSide) {
         self.side = side;
     }
 
+    /// Sets an explicit market price range.
     pub fn set_range(&mut self, range: PriceScaleRange) {
         self.range = range;
         self.explicit_range = true;
     }
 
+    /// Returns whether an explicit range overrides autoscaling.
     pub const fn has_explicit_range(&self) -> bool {
         self.explicit_range
     }
 
+    /// Clears an explicit range so autoscaling can control the scale again.
     pub fn clear_explicit_range(&mut self) {
         self.explicit_range = false;
     }
 
+    /// Applies a data-derived range while respecting the configured scale margins.
     pub fn apply_autoscale_range(
         &mut self,
         price_range: PriceScaleRange,
@@ -227,6 +365,7 @@ impl PriceScale {
         Ok(true)
     }
 
+    /// Sets the positive finite reference price required by percentage mode.
     pub fn set_percentage_base(&mut self, base: f64) -> Result<(), PriceScaleError> {
         if !base.is_finite() || base <= 0.0 {
             return Err(PriceScaleError::InvalidPercentageBase);
@@ -235,6 +374,7 @@ impl PriceScale {
         Ok(())
     }
 
+    /// Sets proportional top and bottom plot margins.
     pub fn set_margins(&mut self, top: f64, bottom: f64) -> Result<(), PriceScaleError> {
         if !top.is_finite()
             || !bottom.is_finite()
@@ -249,10 +389,12 @@ impl PriceScale {
         Ok(())
     }
 
+    /// Enables or disables vertical price-axis inversion.
     pub fn set_inverted(&mut self, inverted: bool) {
         self.inverted = inverted;
     }
 
+    /// Converts a market price into the active scale domain.
     pub fn to_scale_value(&self, price: f64) -> Option<f64> {
         if !price.is_finite() {
             return None;
@@ -267,6 +409,7 @@ impl PriceScale {
         value.is_finite().then_some(value)
     }
 
+    /// Converts an active scale-domain value back into a market price.
     pub fn from_scale_value(&self, value: f64) -> Option<f64> {
         if !value.is_finite() {
             return None;
@@ -281,11 +424,13 @@ impl PriceScale {
         price.is_finite().then_some(price)
     }
 
+    /// Maps a market price to a vertical pixel coordinate.
     pub fn price_to_coordinate(&self, price: f64, top: f64, bottom: f64) -> Option<f64> {
         let value = self.to_scale_value(price)?;
         self.scale_value_to_coordinate(value, top, bottom)
     }
 
+    /// Maps a vertical pixel coordinate back to a market price.
     pub fn coordinate_to_price(&self, coordinate: f64, top: f64, bottom: f64) -> Option<f64> {
         let value = self.coordinate_to_scale_value(coordinate, top, bottom)?;
         self.from_scale_value(value)
@@ -502,7 +647,17 @@ mod tests {
 
     #[test]
     fn linear_logarithmic_and_percentage_types_round_trip() {
-        for price in [0.01, 1.0, 42.5, 100.0, 1_000_000.0] {
+        for price in [
+            -1_000_000.0,
+            -42.5,
+            -0.01,
+            0.0,
+            0.01,
+            1.0,
+            42.5,
+            100.0,
+            1_000_000.0,
+        ] {
             let value = PriceScaleType::Linear.to_scale_value(price, None).unwrap();
             assert_eq!(
                 PriceScaleType::Linear.from_scale_value(value, None),
@@ -528,10 +683,35 @@ mod tests {
     }
 
     #[test]
+    fn log_formula_matches_upstream_signed_transform_and_adapts_to_narrow_ranges() {
+        let formula = LogFormula::default_formula();
+        for price in [-1_000_000.0, -42.5, -0.01, 0.0, 0.01, 42.5, 1_000_000.0] {
+            let logical = formula.to_log(price).unwrap();
+            let restored = formula.from_log(logical).unwrap();
+            assert!((restored - price).abs() <= price.abs().max(1.0) * 1e-12);
+        }
+        assert_eq!(formula.to_log(f64::NAN), None);
+        assert_eq!(formula.from_log(f64::INFINITY), None);
+
+        let narrow = LogFormula::for_price_range(0.001, 0.009).unwrap();
+        assert!(narrow.logical_offset() > LogFormula::DEFAULT_LOGICAL_OFFSET);
+        assert!(narrow.coord_offset() < LogFormula::DEFAULT_COORD_OFFSET);
+        let value = narrow.to_log(0.005).unwrap();
+        assert!((narrow.from_log(value).unwrap() - 0.005).abs() < 1e-12);
+        assert_eq!(LogFormula::for_price_range(2.0, 1.0), None);
+    }
+    #[test]
     fn scale_type_rejects_invalid_prices_bases_and_overflow() {
         assert_eq!(PriceScaleType::Linear.to_scale_value(f64::NAN, None), None);
-        assert_eq!(PriceScaleType::Logarithmic.to_scale_value(0.0, None), None);
-        assert_eq!(PriceScaleType::Logarithmic.to_scale_value(-1.0, None), None);
+        assert_eq!(
+            PriceScaleType::Logarithmic.to_scale_value(0.0, None),
+            Some(0.0)
+        );
+        assert!(
+            PriceScaleType::Logarithmic
+                .to_scale_value(-1.0, None)
+                .is_some()
+        );
         assert_eq!(PriceScaleType::Percentage.to_scale_value(100.0, None), None);
         assert_eq!(
             PriceScaleType::Percentage.to_scale_value(100.0, Some(0.0)),

@@ -1,3 +1,5 @@
+//! Runtime callbacks for host-defined time, price, and percentage formatting.
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -6,16 +8,23 @@ use crate::series::SeriesId;
 use crate::localization::{ChartLocalization, LocalizationOptions};
 use crate::tick_mark_formatter::TickMarkType;
 
+/// Thread-safe callback that formats a time-axis tick for a timestamp and tick category.
 pub type TickMarkFormatterCallback =
     dyn Fn(i64, TickMarkType, &str) -> Option<String> + Send + Sync + 'static;
+/// Thread-safe callback that formats a UTC timestamp for crosshair and time labels.
 pub type TimeFormatterCallback = dyn Fn(i64) -> String + Send + Sync + 'static;
+/// Thread-safe callback that formats one market price.
 pub type PriceFormatterCallback = dyn Fn(f64) -> String + Send + Sync + 'static;
+/// Thread-safe callback that formats a batch of market prices for price-axis ticks.
 pub type TickmarksPriceFormatterCallback = dyn Fn(&[f64]) -> Vec<String> + Send + Sync + 'static;
+/// Thread-safe callback that formats one percentage value.
 pub type PercentageFormatterCallback = dyn Fn(f64) -> String + Send + Sync + 'static;
+/// Thread-safe callback that formats a batch of percentage values.
 pub type TickmarksPercentageFormatterCallback =
     dyn Fn(&[f64]) -> Vec<String> + Send + Sync + 'static;
 
 #[derive(Clone, Default)]
+/// Revision-aware collection of chart-wide time, price, and percentage formatter callbacks.
 pub struct ChartFormatters {
     tick_mark: Option<Arc<TickMarkFormatterCallback>>,
     time: Option<Arc<TimeFormatterCallback>>,
@@ -27,10 +36,12 @@ pub struct ChartFormatters {
 }
 
 impl ChartFormatters {
+    /// Creates an empty formatter collection with no host callbacks.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Sets the callback used to format time-axis tick labels.
     pub fn with_tick_mark_formatter(
         mut self,
         revision: u64,
@@ -41,6 +52,7 @@ impl ChartFormatters {
         self
     }
 
+    /// Sets the callback used to format crosshair and time-axis timestamps.
     pub fn with_time_formatter(
         mut self,
         revision: u64,
@@ -51,6 +63,7 @@ impl ChartFormatters {
         self
     }
 
+    /// Sets the callback used to format individual price labels.
     pub fn with_price_formatter(
         mut self,
         revision: u64,
@@ -61,6 +74,7 @@ impl ChartFormatters {
         self
     }
 
+    /// Sets the batch callback used to format price-axis tick labels.
     pub fn with_tickmarks_price_formatter(
         mut self,
         revision: u64,
@@ -71,6 +85,7 @@ impl ChartFormatters {
         self
     }
 
+    /// Sets the callback used to format individual percentage labels.
     pub fn with_percentage_formatter(
         mut self,
         revision: u64,
@@ -81,6 +96,7 @@ impl ChartFormatters {
         self
     }
 
+    /// Sets the batch callback used to format percentage tick labels.
     pub fn with_tickmarks_percentage_formatter(
         mut self,
         revision: u64,
@@ -91,6 +107,7 @@ impl ChartFormatters {
         self
     }
 
+    /// Formats a batch of price values and falls back when a callback returns an invalid result count.
     pub fn format_price_labels(
         &self,
         values: &[f64],
@@ -122,6 +139,7 @@ impl ChartFormatters {
         }
         fallback.to_vec()
     }
+    /// Creates a formatter collection from optional shared callback objects.
     pub fn with_callbacks(
         revision: u64,
         tick_mark: Option<Arc<TickMarkFormatterCallback>>,
@@ -137,10 +155,12 @@ impl ChartFormatters {
             revision,
         }
     }
+    /// Returns the revision token used to invalidate cached localized output.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
+    /// Formats one time-axis tick using the host callback or chart localization fallback.
     pub fn format_tick_mark(
         &self,
         timestamp_ms: i64,
@@ -154,6 +174,7 @@ impl ChartFormatters {
             .unwrap_or_default()
     }
 
+    /// Formats a UTC timestamp using the host callback or ICU4X fallback.
     pub fn format_time(
         &self,
         timestamp_ms: i64,
@@ -165,21 +186,26 @@ impl ChartFormatters {
         }
     }
 
+    /// Returns whether a host time-axis tick formatter is configured.
     pub fn has_tick_mark_formatter(&self) -> bool {
         self.tick_mark.is_some()
     }
+    /// Returns whether a host timestamp formatter is configured.
     pub fn has_time_formatter(&self) -> bool {
         self.time.is_some()
     }
+    /// Returns whether an individual price formatter is configured.
     pub fn has_price_formatter(&self) -> bool {
         self.price.is_some()
     }
+    /// Returns whether a batch price tick formatter is configured.
     pub fn has_tickmarks_price_formatter(&self) -> bool {
         self.tickmarks_price.is_some()
     }
 }
 
 #[derive(Clone, Default)]
+/// Revision-aware individual and batch price formatters indexed by series identity.
 pub struct SeriesPriceFormatters {
     formatters: HashMap<SeriesId, SeriesPriceFormatter>,
     revision: u64,
@@ -192,10 +218,12 @@ struct SeriesPriceFormatter {
 }
 
 impl SeriesPriceFormatters {
+    /// Creates an empty formatter collection with no host callbacks.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Registers or replaces an individual price formatter for one series.
     pub fn with_formatter(
         mut self,
         series_id: SeriesId,
@@ -214,6 +242,7 @@ impl SeriesPriceFormatters {
         self
     }
 
+    /// Registers or replaces a batch price formatter for one series.
     pub fn with_tickmarks_formatter(
         mut self,
         series_id: SeriesId,
@@ -232,12 +261,14 @@ impl SeriesPriceFormatters {
         self
     }
 
+    /// Formats one price using the formatter registered for the requested series.
     pub fn format_price(&self, series_id: SeriesId, value: f64) -> Option<String> {
         self.formatters
             .get(&series_id)
             .and_then(|formatter| formatter.single.as_ref().map(|single| single(value)))
     }
 
+    /// Formats a batch of price ticks using the formatter registered for the requested series.
     pub fn format_tickmarks(&self, series_id: SeriesId, values: &[f64]) -> Option<Vec<String>> {
         let formatter = self.formatters.get(&series_id)?;
         if let Some(batch) = &formatter.tickmarks {
@@ -252,14 +283,17 @@ impl SeriesPriceFormatters {
             .map(|single| values.iter().map(|value| single(*value)).collect())
     }
 
+    /// Returns the revision token used to invalidate cached localized output.
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// Returns whether any formatter is registered for the requested series.
     pub fn contains(&self, series_id: SeriesId) -> bool {
         self.formatters.contains_key(&series_id)
     }
 }
 
+/// Runtime localization instance combining ICU4X locale data and host-defined formatter callbacks.
 pub struct ChartLocalizationRuntime {
     localization: ChartLocalization,
     formatters: ChartFormatters,
@@ -267,6 +301,7 @@ pub struct ChartLocalizationRuntime {
 }
 
 impl ChartLocalizationRuntime {
+    /// Creates an empty formatter collection with no host callbacks.
     pub fn new(
         options: LocalizationOptions,
         formatters: ChartFormatters,
@@ -278,21 +313,26 @@ impl ChartLocalizationRuntime {
         })
     }
 
+    /// Attaches per-series price formatter callbacks to this localization runtime.
     pub fn with_series_price_formatters(mut self, formatters: SeriesPriceFormatters) -> Self {
         self.series_price_formatters = formatters;
         self
     }
 
+    /// Returns the per-series price formatter registry.
     pub fn series_price_formatters(&self) -> &SeriesPriceFormatters {
         &self.series_price_formatters
     }
 
+    /// Returns the ICU4X-backed chart localization instance.
     pub fn localization(&self) -> &ChartLocalization {
         &self.localization
     }
+    /// Returns the chart-wide runtime formatter callbacks.
     pub fn formatters(&self) -> &ChartFormatters {
         &self.formatters
     }
+    /// Returns the revision token used to invalidate cached localized output.
     pub fn revision(&self) -> u64 {
         self.localization.revision().rotate_left(17)
             ^ self.formatters.revision()

@@ -1,4 +1,8 @@
+//! Renderer-neutral geometry generation from chart series data.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An RGBA color used by renderer-neutral geometry.
+#[allow(missing_docs)]
 pub struct RenderColor {
     pub red: u8,
     pub green: u8,
@@ -7,10 +11,14 @@ pub struct RenderColor {
 }
 
 impl RenderColor {
+    /// Opaque green color constant.
     pub const GREEN: Self = Self::rgba(0, 255, 0, 255);
+    /// Opaque red color constant.
     pub const RED: Self = Self::rgba(255, 0, 0, 255);
+    /// Opaque orange color constant.
     pub const ORANGE: Self = Self::rgba(255, 165, 0, 255);
 
+    /// Creates a color from red, green, blue, and alpha channels.
     pub const fn rgba(red: u8, green: u8, blue: u8, alpha: u8) -> Self {
         Self {
             red,
@@ -22,6 +30,8 @@ impl RenderColor {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Screen-space wick and body geometry for one candlestick.
+#[allow(missing_docs)]
 pub struct CandleRender {
     pub index: usize,
     pub open_y: f32,
@@ -36,6 +46,8 @@ pub struct CandleRender {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Screen-space rectangle geometry for one histogram bar.
+#[allow(missing_docs)]
 pub struct VolumeBarRender {
     pub index: usize,
     pub center_x: f32,
@@ -45,12 +57,16 @@ pub struct VolumeBarRender {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// One colored vertex in renderer-neutral geometry.
+#[allow(missing_docs)]
 pub struct RenderVertex {
     pub position: [f32; 2],
     pub color: RenderColor,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
+/// Vertex buffer data generated from candle and volume primitives.
+#[allow(missing_docs)]
 pub struct RenderGeometry {
     pub vertices: Vec<RenderVertex>,
 }
@@ -150,6 +166,7 @@ fn push_volume(vertices: &mut Vec<RenderVertex>, bar: &VolumeBarRender, width: f
     );
 }
 
+/// Builds a flat vertex buffer from candlestick and histogram render primitives.
 pub fn build_geometry(candles: &[CandleRender], volume_bars: &[VolumeBarRender]) -> RenderGeometry {
     let mut geometry = RenderGeometry {
         vertices: Vec::with_capacity(

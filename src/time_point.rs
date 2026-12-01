@@ -1,4 +1,7 @@
+//! Validated time intervals attached to chart observations.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A validated open/close interval and duration for one chart observation.
 pub struct TimePoint {
     open_time_ms: i64,
     close_time_ms: i64,
@@ -6,6 +9,7 @@ pub struct TimePoint {
 }
 
 impl TimePoint {
+    /// Creates an interval when its endpoints and duration are coherent.
     pub fn new(open_time_ms: i64, close_time_ms: i64, interval_ms: i64) -> Option<Self> {
         if close_time_ms < open_time_ms || interval_ms <= 0 {
             return None;
@@ -17,18 +21,22 @@ impl TimePoint {
         })
     }
 
+    /// Returns the interval opening timestamp in UTC milliseconds.
     pub const fn open_time_ms(self) -> i64 {
         self.open_time_ms
     }
 
+    /// Returns the interval closing timestamp in UTC milliseconds.
     pub const fn close_time_ms(self) -> i64 {
         self.close_time_ms
     }
 
+    /// Returns the interval duration in milliseconds.
     pub const fn interval_ms(self) -> i64 {
         self.interval_ms
     }
 
+    /// Returns the midpoint timestamp in milliseconds.
     pub fn midpoint_ms(self) -> f64 {
         (self.open_time_ms as f64 + self.close_time_ms as f64) / 2.0
     }

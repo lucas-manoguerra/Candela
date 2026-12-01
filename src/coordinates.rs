@@ -1,14 +1,19 @@
-pub const CANDLE_BODY_WIDTH_RATIO: f64 = 0.6;
-pub const MARGIN_RATIO: f64 = 0.05;
+//! Coordinate-space types and transformations between chart and screen geometry.
 
+#[cfg(test)]
+pub const CANDLE_BODY_WIDTH_RATIO: f64 = 0.6;
+
+#[cfg(test)]
 pub fn candle_spacing(zoom_level: f64) -> f64 {
     crate::horizontal_viewport::DEFAULT_BAR_SPACING * zoom_level
 }
 
+#[cfg(test)]
 pub fn candle_body_width(zoom_level: f64) -> f64 {
     candle_spacing(zoom_level) * CANDLE_BODY_WIDTH_RATIO
 }
 
+#[cfg(test)]
 pub fn price_to_screen(
     price: f64,
     screen_height: f64,
@@ -23,6 +28,7 @@ pub fn price_to_screen(
     center_y - relative_price * pixels_per_unit
 }
 
+#[cfg(test)]
 pub fn screen_y_to_price(
     screen_y: f64,
     screen_height: f64,
@@ -37,6 +43,7 @@ pub fn screen_y_to_price(
     center_price + offset_y * price_range + relative_price
 }
 
+#[cfg(test)]
 pub fn validate_price_range(min: f64, max: f64) -> Option<f64> {
     if !min.is_finite() || !max.is_finite() {
         return None;
@@ -49,12 +56,16 @@ pub fn validate_price_range(min: f64, max: f64) -> Option<f64> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// A two-dimensional point measured in screen pixels.
+#[allow(missing_docs)]
 pub struct ScreenPoint {
     pub x: f64,
     pub y: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// A two-dimensional point in chart plot coordinates.
+#[allow(missing_docs)]
 pub struct ChartPoint {
     pub x: f64,
     pub y: f64,
@@ -68,30 +79,38 @@ pub fn screen_to_chart_point(screen: ScreenPoint, left: f64, top: f64) -> ChartP
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// A logical data index and market price resolved from a chart coordinate.
+#[allow(missing_docs)]
 pub struct DataPoint {
     pub index: f64,
     pub price: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Inclusive integer data-index bounds intersecting the visible plot range.
+#[allow(missing_docs)]
 pub struct VisibleRange {
     pub first: usize,
     pub last: usize,
 }
 
 impl VisibleRange {
+    /// Creates an empty visible range.
     pub fn empty() -> Self {
         Self { first: 1, last: 0 }
     }
 
+    /// Creates an inclusive visible range from its first and last data indices.
     pub fn new(first: usize, last: usize) -> Self {
         Self { first, last }
     }
 
+    /// Returns whether this range contains no data indices.
     pub fn is_empty(&self) -> bool {
         self.first > self.last
     }
 
+    /// Returns the number of data indices in this inclusive range.
     pub fn len(&self) -> usize {
         if self.is_empty() {
             0

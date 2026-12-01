@@ -1,0 +1,19 @@
+# Benchmarks
+
+Candela uses Criterion for reproducible microbenchmarks.
+
+Run all benchmark targets with:
+
+~~~bash
+cargo bench
+~~~
+
+Benchmark policy:
+
+1. Correctness and behavioral parity come before performance work.
+2. Benchmarks must represent realistic chart workloads.
+3. Measure one concern at a time and record the toolchain and hardware context.
+4. Avoid unstable CI timing thresholds until variance is understood.
+5. A performance change must preserve correctness tests and document its trade-offs.
+
+Benchmarks are diagnostic tools, not evidence of full upstream parity.

@@ -1,14 +1,19 @@
+//! Geometric hit testing for chart render objects.
+
 use super::HitTestContext;
 use super::r#trait::HitTestable;
 use super::{HitKind, HitResult, HitSeriesId};
 use crate::coordinates::{DataPoint, ScreenPoint};
 
 #[derive(Debug, Clone)]
+/// A hit-test result paired with the index of the matched object.
+#[allow(missing_docs)]
 pub struct HitTesterResult {
     pub hit: HitResult,
     pub object_index: usize,
 }
 
+/// Returns the nearest matching object among the supplied hit-test candidates.
 pub fn hit_test_objects<T>(objects: &[T], ctx: &HitTestContext<'_>) -> Option<HitTesterResult>
 where
     T: HitTestable,
@@ -45,6 +50,7 @@ where
     best
 }
 
+/// Returns every candidate whose hit region intersects the pointer tolerance.
 pub fn hit_test_all<T>(objects: &[T], ctx: &HitTestContext<'_>) -> Vec<(usize, HitResult)>
 where
     T: HitTestable,
@@ -65,6 +71,8 @@ where
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Hit-test geometry and identity for one candlestick.
+#[allow(missing_docs)]
 pub struct CandleHitTest {
     pub index: usize,
     pub center_x: f64,

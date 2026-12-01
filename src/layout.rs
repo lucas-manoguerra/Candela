@@ -1,4 +1,8 @@
+//! Chart plot, axis, volume, and time-axis layout geometry.
+
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Axis-aligned rectangle with edges expressed in screen pixels.
+#[allow(missing_docs)]
 pub struct Rect {
     pub left: f64,
     pub top: f64,
@@ -7,6 +11,7 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// Creates a rectangle from its left, top, right, and bottom edges.
     pub fn new(left: f64, top: f64, right: f64, bottom: f64) -> Self {
         Self {
             left,
@@ -16,14 +21,17 @@ impl Rect {
         }
     }
 
+    /// Returns the rectangle width in screen pixels.
     pub fn width(self) -> f64 {
         self.right - self.left
     }
 
+    /// Returns the rectangle height in screen pixels.
     pub fn height(self) -> f64 {
         self.bottom - self.top
     }
 
+    /// Returns whether all edges are finite and the rectangle has non-negative dimensions.
     pub fn is_valid(self) -> bool {
         self.left.is_finite()
             && self.top.is_finite()
@@ -35,31 +43,54 @@ impl Rect {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Layout rectangle and stable index for an additional chart pane.
+#[allow(missing_docs)]
 pub struct PaneRect {
     pub index: usize,
     pub rect: Rect,
 }
 
 #[derive(Debug, Clone)]
+/// Complete chart geometry, including plot, axes, volume panel, and additional panes.
+#[allow(missing_docs)]
 pub struct ChartLayout {
     pub full: Rect,
     pub plot: Rect,
     pub price_axis_left: Rect,
     pub price_axis_right: Rect,
+    pub left_price_axes: Vec<Rect>,
+    pub right_price_axes: Vec<Rect>,
     pub time_axis: Rect,
     pub volume_panel: Rect,
     pub additional_panes: Vec<PaneRect>,
 }
 
 impl ChartLayout {
+    /// Computes the default chart layout with one right-side price axis.
     pub fn compute(full_width: f64, full_height: f64) -> Self {
         Self::compute_with_left_price_axis(full_width, full_height, false)
     }
 
+    /// Computes chart layout with an optional left-side price axis.
     pub fn compute_with_left_price_axis(
         full_width: f64,
         full_height: f64,
         show_left_price_axis: bool,
+    ) -> Self {
+        Self::compute_with_price_axis_counts(
+            full_width,
+            full_height,
+            usize::from(show_left_price_axis),
+            1,
+        )
+    }
+
+    /// Computes chart layout while reserving the requested number of left and right price axes.
+    pub fn compute_with_price_axis_counts(
+        full_width: f64,
+        full_height: f64,
+        left_axis_count: usize,
+        right_axis_count: usize,
     ) -> Self {
         if !full_width.is_finite()
             || !full_height.is_finite()
@@ -97,13 +128,10 @@ impl ChartLayout {
                 + (volume_panel_height - minimum_volume_panel_height) * factor;
         }
 
-        let plot_left = left_gutter
-            + if show_left_price_axis {
-                price_axis_width
-            } else {
-                0.0
-            };
-        let plot_right = full_width - price_axis_width;
+        let left_axis_width = price_axis_width * left_axis_count as f64;
+        let right_axis_width = price_axis_width * right_axis_count.max(1) as f64;
+        let plot_left = left_gutter + left_axis_width;
+        let plot_right = full_width - right_axis_width;
         let plot_top = title_height;
         let plot_bottom = full_height - time_axis_height - volume_panel_height;
 
@@ -114,6 +142,18 @@ impl ChartLayout {
 
         let price_axis_left = Rect::new(0.0, plot_top, plot_left, plot_bottom);
         let price_axis_right = Rect::new(plot_right, plot_top, full_width, plot_bottom);
+        let left_price_axes = (0..left_axis_count)
+            .map(|index| {
+                let right = plot_left - index as f64 * price_axis_width;
+                Rect::new(right - price_axis_width, plot_top, right, plot_bottom)
+            })
+            .collect();
+        let right_price_axes = (0..right_axis_count.max(1))
+            .map(|index| {
+                let left = plot_right + index as f64 * price_axis_width;
+                Rect::new(left, plot_top, left + price_axis_width, plot_bottom)
+            })
+            .collect();
         let volume_panel = Rect::new(
             plot_left,
             plot_bottom,
@@ -127,12 +167,15 @@ impl ChartLayout {
             plot,
             price_axis_left,
             price_axis_right,
+            left_price_axes,
+            right_price_axes,
             time_axis,
             volume_panel,
             additional_panes: Vec::new(),
         }
     }
 
+    /// Creates a zero-area layout with no reserved chart regions.
     pub fn empty() -> Self {
         let zero = Rect::new(0.0, 0.0, 0.0, 0.0);
         Self {
@@ -140,12 +183,15 @@ impl ChartLayout {
             plot: zero,
             price_axis_left: zero,
             price_axis_right: zero,
+            left_price_axes: Vec::new(),
+            right_price_axes: Vec::new(),
             time_axis: zero,
             volume_panel: zero,
             additional_panes: Vec::new(),
         }
     }
 
+    /// Returns whether all edges are finite and the rectangle has non-negative dimensions.
     pub fn is_valid(&self) -> bool {
         if !self.full.is_valid()
             || !self.plot.is_valid()
@@ -193,15 +239,43 @@ impl ChartLayout {
             && self.time_axis.top == self.volume_panel.bottom
             && self.time_axis.bottom == self.full.bottom
             && self
+                .left_price_axes
+                .iter()
+                .all(|rect| rect.is_valid() && within_full(*rect))
+            && self
+                .right_price_axes
+                .iter()
+                .all(|rect| rect.is_valid() && within_full(*rect))
+            && self
+                .left_price_axes
+                .last()
+                .is_none_or(|axis| axis.left >= self.full.left)
+            && self
+                .right_price_axes
+                .last()
+                .is_none_or(|axis| axis.right <= self.full.right)
+            && self
                 .additional_panes
                 .iter()
                 .all(|pane| pane.rect.is_valid() && within_full(pane.rect))
     }
 
+    /// Returns the left-side price-axis rectangle at the requested column index.
+    pub fn left_price_axis(&self, index: usize) -> Option<Rect> {
+        self.left_price_axes.get(index).copied()
+    }
+
+    /// Returns the right-side price-axis rectangle at the requested column index.
+    pub fn right_price_axis(&self, index: usize) -> Option<Rect> {
+        self.right_price_axes.get(index).copied()
+    }
+
+    /// Returns the plot area width in screen pixels.
     pub fn plot_width(&self) -> f64 {
         self.plot.width()
     }
 
+    /// Returns the plot area height in screen pixels.
     pub fn plot_height(&self) -> f64 {
         self.plot.height()
     }
@@ -264,6 +338,32 @@ mod tests {
         assert!(with_left.plot.left > without_left.plot.left);
         assert_eq!(with_left.price_axis_right, without_left.price_axis_right);
         assert!(with_left.plot.width() < without_left.plot.width());
+    }
+
+    #[test]
+    fn multiple_price_axes_reserve_independent_non_overlapping_columns() {
+        let layout = ChartLayout::compute_with_price_axis_counts(1600.0, 900.0, 2, 3);
+
+        assert!(layout.is_valid());
+        assert_eq!(layout.left_price_axes.len(), 2);
+        assert_eq!(layout.right_price_axes.len(), 3);
+        assert!(layout.left_price_axes[0].right <= layout.plot.left);
+        assert!(layout.left_price_axes[1].right <= layout.left_price_axes[0].left);
+        assert_eq!(layout.left_price_axes[0].right, layout.plot.left);
+        assert_eq!(layout.right_price_axes[0].left, layout.plot.right);
+        assert!(layout.right_price_axes[0].right <= layout.right_price_axes[1].left);
+        assert!(layout.right_price_axes[1].right <= layout.right_price_axes[2].left);
+        assert_eq!(layout.right_price_axes[2].right, layout.full.right);
+    }
+
+    #[test]
+    fn layout_keeps_one_default_right_axis_when_count_is_zero() {
+        let layout = ChartLayout::compute_with_price_axis_counts(1000.0, 600.0, 0, 0);
+
+        assert!(layout.is_valid());
+        assert!(layout.left_price_axes.is_empty());
+        assert_eq!(layout.right_price_axes.len(), 1);
+        assert_eq!(layout.price_axis_right, layout.right_price_axes[0]);
     }
 
     #[test]

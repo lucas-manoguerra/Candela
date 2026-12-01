@@ -1,51 +1,95 @@
+//! Candela is a native Rust charting library for financial and time-series data.
+//!
+//! The crate provides a framework-independent chart model, time and price scales,
+//! interaction contracts, locale-aware formatting, and renderer-neutral scenes.
+//!
+//! The public API is in early development. See the repository compatibility guide
+//! before relying on a feature or assuming upstream parity.
+
 #![doc = include_str!("../README.md")]
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+#![deny(rustdoc::broken_intra_doc_links)]
 
 pub mod autoscale;
-pub use chart_model::{ChartModel, ChartModelError};
-pub mod axes;
+mod axes;
 pub mod chart_model;
-pub mod coordinates;
-pub mod data_layer;
+mod coordinates;
+#[cfg(test)]
+#[allow(dead_code)]
+mod data_layer;
 pub mod histogram;
 pub mod hit_testing;
 pub mod horizontal_viewport;
+pub mod icu_localization;
 pub mod interaction;
 pub mod layout;
 pub mod localization;
 pub mod localization_runtime;
+pub mod logical_range;
+pub mod price_format;
+pub mod price_scale;
+mod price_scale_collection;
+mod rendering;
+pub mod scene;
+pub mod series;
+mod series_collection;
+mod series_rendering;
+mod tick_mark_formatter;
+#[cfg(test)]
+mod tick_mark_label_cache;
+#[cfg(test)]
+#[allow(dead_code)]
+mod tick_marks;
+pub mod time;
+#[cfg(test)]
+mod time_axis_labels;
+#[cfg(test)]
+mod time_axis_layout;
+pub mod time_point;
+pub mod time_scale;
+pub mod vertical_viewport;
+
+/// Core chart state and model validation errors.
+pub use chart_model::{ChartModel, ChartModelError};
+
+/// Chart-space and screen-space point types and visible index ranges.
+pub use coordinates::{ChartPoint, DataPoint, ScreenPoint, VisibleRange};
+
+/// Locale configuration and date/time formatting options.
 pub use localization::{ChartLocalization, LocalizationOptions};
+
+/// Runtime formatter callbacks and their revision-aware container.
 pub use localization_runtime::{
     ChartFormatters, ChartLocalizationRuntime, PercentageFormatterCallback, PriceFormatterCallback,
     SeriesPriceFormatters, TickMarkFormatterCallback, TickmarksPercentageFormatterCallback,
     TickmarksPriceFormatterCallback, TimeFormatterCallback,
 };
-pub mod logical_range;
-pub mod price_format;
+
+/// Per-series price format configuration and precision helpers.
 pub use price_format::{PriceFormat, PriceFormatError, PriceFormatKind, precision_by_min_move};
-pub mod price_scale;
-pub mod price_scale_collection;
-pub mod rendering;
-pub mod scene;
 
-pub mod series;
-pub mod series_collection;
-pub mod series_rendering;
-pub mod time_axis_labels;
-pub mod time_axis_layout;
-pub mod time_point;
-pub mod time_scale;
-pub mod vertical_viewport;
-
-pub use scene::{
-    ChartScene, ChartSceneConfig, ChartSceneModelError, ChartViewportSnapshot, RenderLayer,
+/// Price scale identity, modes, sides, and transformations.
+pub use price_scale::{
+    LogFormula, PriceScale, PriceScaleId, PriceScaleMode, PriceScaleSide, PriceScaleType,
 };
+
+/// Errors returned by the chart model's internal price-scale registry.
+pub use price_scale_collection::PriceScaleCollectionError;
+
+/// Renderer-neutral candle, volume, color, and vertex geometry.
+pub use rendering::{
+    CandleRender, RenderColor, RenderGeometry, RenderVertex, VolumeBarRender, build_geometry,
+};
+
+/// Renderer-neutral chart scene, axis output, overlays, and invalidation state.
+pub use scene::{
+    ChartScene, ChartSceneConfig, ChartSceneModelError, ChartViewportSnapshot, CrosshairPriceLabel,
+    PriceAxisRender, RenderLayer,
+};
+
+/// Series variants and errors returned by the model's series registry.
+pub use series_collection::{ChartSeries, SeriesCollectionError};
+
+/// Styling options used when converting series into renderer-neutral output.
 pub use series_rendering::SeriesRenderStyle;
-pub mod tick_mark_formatter;
-pub mod tick_mark_label_cache;
-pub mod tick_marks;
-pub use tick_marks::{TickMark, TickMarkSelectionRequest, TickMarks};
-pub mod time;
-
-pub use time_axis_labels::{TimeAxisLabelBuildRequest, build_time_axis_labels_with_localization};
-
-pub mod icu_localization;

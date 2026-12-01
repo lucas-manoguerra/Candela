@@ -1,19 +1,26 @@
-﻿use crate::price_format::PriceFormat;
+//! Histogram observations and series storage.
+
+use crate::price_format::PriceFormat;
 use crate::series::{SeriesError, SeriesId};
 use crate::time_point::TimePoint;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Validation failures for histogram observations.
+/// Validation failures for histogram observations.
+#[allow(missing_docs)]
 pub enum HistogramPointError {
     NonFiniteValue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// One finite histogram value associated with a time interval.
 pub struct HistogramPoint {
     time: TimePoint,
     value: f64,
 }
 
 impl HistogramPoint {
+    /// Creates a histogram point and rejects non-finite values.
     pub fn new(time: TimePoint, value: f64) -> Result<Self, HistogramPointError> {
         if !value.is_finite() {
             return Err(HistogramPointError::NonFiniteValue);
@@ -21,20 +28,24 @@ impl HistogramPoint {
         Ok(Self { time, value })
     }
 
+    /// Returns the time interval associated with this observation.
     pub const fn time(self) -> TimePoint {
         self.time
     }
 
+    /// Returns the opening timestamp in UTC milliseconds.
     pub const fn timestamp_ms(self) -> i64 {
         self.time.open_time_ms()
     }
 
+    /// Returns the histogram value.
     pub const fn value(self) -> f64 {
         self.value
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// Ordered histogram observations with an independent price format.
 pub struct HistogramSeries {
     id: SeriesId,
     points: Vec<HistogramPoint>,
@@ -42,6 +53,7 @@ pub struct HistogramSeries {
 }
 
 impl HistogramSeries {
+    /// Creates an empty histogram series with the supplied identity.
     pub fn new(id: SeriesId) -> Self {
         Self {
             id,
@@ -50,30 +62,37 @@ impl HistogramSeries {
         }
     }
 
+    /// Returns the price format configured for this series.
     pub const fn price_format(&self) -> PriceFormat {
         self.price_format
     }
 
+    /// Replaces the price format used by this series.
     pub fn set_price_format(&mut self, price_format: PriceFormat) {
         self.price_format = price_format;
     }
 
+    /// Returns the stable identity of this series.
     pub const fn id(&self) -> SeriesId {
         self.id
     }
 
+    /// Returns the ordered histogram observations.
     pub fn points(&self) -> &[HistogramPoint] {
         &self.points
     }
 
+    /// Returns the number of stored observations.
     pub fn len(&self) -> usize {
         self.points.len()
     }
 
+    /// Returns whether the series contains no observations.
     pub fn is_empty(&self) -> bool {
         self.points.is_empty()
     }
 
+    /// Atomically replaces all observations after validating timestamp uniqueness.
     pub fn replace_all<I>(&mut self, points: I) -> Result<(), SeriesError>
     where
         I: IntoIterator<Item = HistogramPoint>,
@@ -92,6 +111,7 @@ impl HistogramSeries {
         Ok(())
     }
 
+    /// Inserts or replaces an observation while preserving timestamp order.
     pub fn upsert(&mut self, point: HistogramPoint) {
         let timestamp_ms = point.timestamp_ms();
         match self
@@ -103,6 +123,7 @@ impl HistogramSeries {
         }
     }
 
+    /// Appends or replaces the latest observation and rejects historical updates.
     pub fn update_last(&mut self, point: HistogramPoint) -> Result<(), SeriesError> {
         let incoming_timestamp_ms = point.timestamp_ms();
         let Some(last) = self.points.last() else {

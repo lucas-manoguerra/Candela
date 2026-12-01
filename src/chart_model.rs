@@ -1,3 +1,5 @@
+//! Authoritative mutable chart state, including series, scales, and viewports.
+
 use crate::autoscale::CandlestickAutoscaleMode;
 use crate::histogram::{HistogramPoint, HistogramSeries};
 use crate::horizontal_viewport::HorizontalViewport;
@@ -10,10 +12,15 @@ use crate::vertical_viewport::VerticalViewport;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Errors produced when chart model state or series assignments are invalid.
 pub enum ChartModelError {
+    /// The referenced series does not exist in the model.
     UnknownSeriesId(SeriesId),
+    /// A series collection operation failed.
     Series(SeriesCollectionError),
+    /// A price scale collection operation failed.
     PriceScale(PriceScaleCollectionError),
+    /// The requested side is not valid for a default price scale.
     InvalidDefaultPriceScaleSide(PriceScaleSide),
 }
 
@@ -30,6 +37,10 @@ impl From<PriceScaleCollectionError> for ChartModelError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// Owns chart series, price scales, viewports, and chart-wide navigation state.
+///
+/// Mutations are applied to the model so renderers and interaction adapters can
+/// derive a consistent scene from one authoritative state.
 pub struct ChartModel {
     series: SeriesCollection,
     price_scales: PriceScaleCollection,
@@ -65,25 +76,30 @@ impl Default for ChartModel {
 }
 
 impl ChartModel {
+    /// Creates an empty chart model with default horizontal and right-side vertical viewports.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Adds a candlestick series. Series identifiers must be unique across all series kinds.
     pub fn add_series(&mut self, series: CandlestickSeries) -> Result<(), ChartModelError> {
         self.series.add_series(series)?;
         Ok(())
     }
 
+    /// Adds a histogram series. Its identifier must be unique across all series kinds.
     pub fn add_histogram_series(&mut self, series: HistogramSeries) -> Result<(), ChartModelError> {
         self.series.add_histogram_series(series)?;
         Ok(())
     }
 
+    /// Adds a typed chart series while preserving the shared series identity namespace.
     pub fn add_chart_series(&mut self, series: ChartSeries) -> Result<(), ChartModelError> {
         self.series.add_chart_series(series)?;
         Ok(())
     }
 
+    /// Atomically replaces candlestick and histogram data using matching timestamps.
     pub fn replace_paired_points<C, H>(
         &mut self,
         candlestick_id: SeriesId,
@@ -104,6 +120,7 @@ impl ChartModel {
         Ok(())
     }
 
+    /// Atomically inserts or replaces one matching candlestick and histogram observation.
     pub fn upsert_paired_points(
         &mut self,
         candlestick_id: SeriesId,
@@ -120,6 +137,7 @@ impl ChartModel {
         Ok(())
     }
 
+    /// Atomically appends or replaces the latest matching candlestick and histogram observations.
     pub fn update_last_paired_points(
         &mut self,
         candlestick_id: SeriesId,
@@ -136,6 +154,7 @@ impl ChartModel {
         Ok(())
     }
 
+    /// Removes a series and its scale assignment, returning the removed series when present.
     pub fn remove_series(&mut self, id: SeriesId) -> Option<ChartSeries> {
         let removed = self.series.remove_series(id)?;
         self.price_scales.unassign_series(id);
@@ -144,6 +163,7 @@ impl ChartModel {
         Some(removed)
     }
 
+    /// Sets the price format owned by the specified series.
     pub fn set_series_price_format(
         &mut self,
         series_id: SeriesId,
@@ -152,6 +172,7 @@ impl ChartModel {
         self.series.set_price_format(series_id, price_format)?;
         Ok(())
     }
+    /// Registers an independent explicit price scale.
     pub fn add_price_scale(&mut self, scale: PriceScale) -> Result<(), ChartModelError> {
         let id = scale.id();
         self.price_scales.add_scale(scale)?;
@@ -160,6 +181,7 @@ impl ChartModel {
         Ok(())
     }
 
+    /// Removes an explicit price scale when no series remain assigned to it.
     pub fn remove_price_scale(
         &mut self,
         id: PriceScaleId,
@@ -171,6 +193,7 @@ impl ChartModel {
         Ok(removed)
     }
 
+    /// Assigns a series to an explicit price scale and returns its previous assignment.
     pub fn assign_series_to_scale(
         &mut self,
         series_id: SeriesId,
@@ -184,6 +207,7 @@ impl ChartModel {
         Ok(self.price_scales.assign_series(series_id, scale_id)?)
     }
 
+    /// Assigns a series to the default left or right scale and returns its previous side.
     pub fn assign_series_to_default_scale(
         &mut self,
         series_id: SeriesId,
@@ -209,6 +233,7 @@ impl ChartModel {
         Ok(None)
     }
 
+    /// Returns the default left or right side used by a series without an explicit scale.
     pub fn default_scale_side_for_series(&self, series_id: SeriesId) -> PriceScaleSide {
         self.default_scale_assignments
             .iter()
@@ -216,6 +241,16 @@ impl ChartModel {
             .unwrap_or(PriceScaleSide::Right)
     }
 
+    /// Returns the visible axis side resolved for the specified series.
+    pub fn price_axis_side_for_series(&self, series_id: SeriesId) -> PriceScaleSide {
+        self.price_scales
+            .scale_for_series(series_id)
+            .and_then(|scale_id| self.price_scales.scale(scale_id))
+            .map(PriceScale::side)
+            .unwrap_or_else(|| self.default_scale_side_for_series(series_id))
+    }
+
+    /// Returns the vertical viewport assigned to a series.
     pub fn vertical_viewport_for_series(&self, series_id: SeriesId) -> &VerticalViewport {
         if let Some(scale_id) = self.price_scales.scale_for_series(series_id) {
             return self
@@ -229,6 +264,7 @@ impl ChartModel {
         }
     }
 
+    /// Returns mutable access to the vertical viewport assigned to a series.
     pub fn vertical_viewport_for_series_mut(
         &mut self,
         series_id: SeriesId,
@@ -242,10 +278,12 @@ impl ChartModel {
         }
     }
 
+    /// Returns the viewport owned by an explicit overlay scale, if it exists.
     pub fn overlay_vertical_viewport(&self, scale_id: PriceScaleId) -> Option<&VerticalViewport> {
         self.overlay_vertical_viewports.get(&scale_id)
     }
 
+    /// Returns mutable access to an explicit overlay scale viewport, if it exists.
     pub fn overlay_vertical_viewport_mut(
         &mut self,
         scale_id: PriceScaleId,
@@ -253,37 +291,45 @@ impl ChartModel {
         self.overlay_vertical_viewports.get_mut(&scale_id)
     }
 
+    /// Returns the default left-side vertical viewport.
     pub fn left_vertical_viewport(&self) -> &VerticalViewport {
         &self.left_vertical_viewport
     }
 
+    /// Returns mutable access to the default left-side vertical viewport.
     pub fn left_vertical_viewport_mut(&mut self) -> &mut VerticalViewport {
         &mut self.left_vertical_viewport
     }
 
+    /// Returns the default right-side vertical viewport.
     pub fn right_vertical_viewport(&self) -> &VerticalViewport {
         &self.vertical_viewport
     }
 
+    /// Returns mutable access to the default right-side vertical viewport.
     pub fn right_vertical_viewport_mut(&mut self) -> &mut VerticalViewport {
         &mut self.vertical_viewport
     }
 
+    /// Enables or disables automatic scaling on the viewport assigned to a series.
     pub fn set_series_price_scale_auto(&mut self, series_id: SeriesId, enabled: bool) {
         self.vertical_viewport_for_series_mut(series_id)
             .set_auto_scale(enabled);
     }
 
+    /// Locks or unlocks vertical navigation on the viewport assigned to a series.
     pub fn set_series_price_scale_locked(&mut self, series_id: SeriesId, locked: bool) {
         self.vertical_viewport_for_series_mut(series_id)
             .set_locked(locked);
     }
 
+    /// Sets inversion on the viewport assigned to a series.
     pub fn set_series_price_scale_inverted(&mut self, series_id: SeriesId, inverted: bool) {
         self.vertical_viewport_for_series_mut(series_id)
             .set_inverted(inverted);
     }
 
+    /// Pans only the vertical viewport assigned to the specified series.
     pub fn pan_series_price_scale(
         &mut self,
         series_id: SeriesId,
@@ -294,6 +340,7 @@ impl ChartModel {
             .pan_by_pixels(delta_y, screen_height)
     }
 
+    /// Zooms only the vertical viewport assigned to a series around a normalized anchor.
     pub fn zoom_series_price_scale_to_at(
         &mut self,
         series_id: SeriesId,
@@ -304,18 +351,22 @@ impl ChartModel {
             .zoom_to_at(zoom, anchor)
     }
 
+    /// Removes an explicit scale assignment and returns the previous scale identifier.
     pub fn unassign_series_from_scale(&mut self, series_id: SeriesId) -> Option<PriceScaleId> {
         self.price_scales.unassign_series(series_id)
     }
 
+    /// Sets the series drawing order used when resolving shared-scale price formatting.
     pub fn set_series_z_order(&mut self, series_id: SeriesId, z_order: usize) -> bool {
         self.series.set_series_order(series_id, z_order)
     }
 
+    /// Returns the current drawing order of a series.
     pub fn series_z_order(&self, series_id: SeriesId) -> Option<usize> {
         self.series.series_order(series_id)
     }
 
+    /// Returns the lowest-order series selected as the price format source for a shared scale.
     pub fn resolved_price_format_source(&self, series_id: SeriesId) -> Option<SeriesId> {
         let selected_scale = self.price_scales.scale_for_series(series_id);
         let selected_default_side = self.default_scale_side_for_series(series_id);
@@ -332,48 +383,99 @@ impl ChartModel {
             .map(|series| series.id())
     }
 
+    /// Returns the price format inherited from the resolved source series.
     pub fn resolved_price_format(&self, series_id: SeriesId) -> Option<PriceFormat> {
         let source_id = self.resolved_price_format_source(series_id)?;
         self.series
             .series(source_id)
             .map(|series| series.price_format())
     }
-    pub fn series(&self) -> &SeriesCollection {
+    pub(crate) fn series(&self) -> &SeriesCollection {
         &self.series
     }
 
-    pub fn price_scales(&self) -> &PriceScaleCollection {
+    /// Returns the series targets for each visible left and right price-axis column.
+    pub fn price_axis_series_targets(&self) -> (Vec<Option<SeriesId>>, Vec<Option<SeriesId>>) {
+        let mut left = Vec::new();
+        let mut right = vec![None];
+
+        let left_default_source = self
+            .series
+            .iter()
+            .filter(|series| {
+                self.price_scales.scale_for_series(series.id()).is_none()
+                    && self.default_scale_side_for_series(series.id()) == PriceScaleSide::Left
+            })
+            .min_by_key(|series| self.series.series_order(series.id()).unwrap_or(usize::MAX))
+            .map(|series| series.id());
+        if let Some(series_id) = left_default_source {
+            left.push(Some(series_id));
+        }
+
+        for scale in self.price_scales.scales() {
+            let Some(series_id) = self
+                .price_scales
+                .series_for_scale(scale.id())
+                .min_by_key(|series_id| self.series.series_order(*series_id).unwrap_or(usize::MAX))
+            else {
+                continue;
+            };
+            match scale.side() {
+                PriceScaleSide::Left => left.push(Some(series_id)),
+                PriceScaleSide::Right => right.push(Some(series_id)),
+                PriceScaleSide::Overlay => {}
+            }
+        }
+
+        (left, right)
+    }
+
+    /// Returns the number of reserved left and right price-axis columns.
+    pub fn price_axis_counts(&self) -> (usize, usize) {
+        let (left, right) = self.price_axis_series_targets();
+        (left.len(), right.len())
+    }
+
+    pub(crate) fn price_scales(&self) -> &PriceScaleCollection {
         &self.price_scales
     }
 
+    /// Returns the chart-wide horizontal viewport.
     pub fn horizontal_viewport(&self) -> &HorizontalViewport {
         &self.horizontal_viewport
     }
 
+    /// Returns mutable access to the chart-wide horizontal viewport.
     pub fn horizontal_viewport_mut(&mut self) -> &mut HorizontalViewport {
         &mut self.horizontal_viewport
     }
 
+    /// Returns the legacy default right-side vertical viewport.
     pub fn vertical_viewport(&self) -> &VerticalViewport {
         &self.vertical_viewport
     }
 
+    /// Returns mutable access to the legacy default right-side vertical viewport.
     pub fn vertical_viewport_mut(&mut self) -> &mut VerticalViewport {
         &mut self.vertical_viewport
     }
 
+    /// Returns the candle value policy used by price autoscaling.
     pub fn candlestick_autoscale_mode(&self) -> CandlestickAutoscaleMode {
         self.candlestick_autoscale_mode
     }
 
+    /// Sets whether candle autoscaling uses high/low values or closing prices.
     pub fn set_candlestick_autoscale_mode(&mut self, mode: CandlestickAutoscaleMode) {
         self.candlestick_autoscale_mode = mode;
     }
 
+    /// Returns the configured multiplicative zoom step.
     pub fn zoom_step(&self) -> f64 {
         self.zoom_step
     }
 
+    /// Sets the multiplicative zoom step and reports whether the value was accepted.
     pub fn set_zoom_step(&mut self, value: f64) -> bool {
         if !value.is_finite() || !(0.01..=0.50).contains(&value) {
             return false;
@@ -382,30 +484,39 @@ impl ChartModel {
         true
     }
 
+    /// Returns the current horizontal zoom factor.
     pub fn zoom_x(&self) -> f64 {
         self.horizontal_viewport.bar_spacing() / crate::horizontal_viewport::DEFAULT_BAR_SPACING
     }
+    /// Returns the current default vertical zoom factor.
     pub fn zoom_y(&self) -> f64 {
         self.vertical_viewport.zoom()
     }
+    /// Returns the horizontal right offset in bar-spacing units.
     pub fn right_offset(&self) -> f64 {
         self.horizontal_viewport.right_offset()
     }
+    /// Returns the default right-side vertical offset.
     pub fn offset_y(&self) -> f64 {
         self.vertical_viewport.offset()
     }
+    /// Returns the current horizontal spacing between logical bars.
     pub fn candle_spacing(&self) -> f64 {
         self.horizontal_viewport.bar_spacing()
     }
+    /// Returns whether automatic scaling is enabled on the default right-side viewport.
     pub fn price_scale_auto(&self) -> bool {
         self.vertical_viewport.is_auto_scaled()
     }
+    /// Returns whether the default right-side viewport is locked.
     pub fn price_scale_locked(&self) -> bool {
         self.vertical_viewport.is_locked()
     }
+    /// Returns whether the default right-side viewport is inverted.
     pub fn price_scale_inverted(&self) -> bool {
         self.vertical_viewport.is_inverted()
     }
+    /// Enables or disables automatic scaling on the default right-side viewport.
     pub fn set_price_scale_auto(&mut self, enabled: bool) {
         self.vertical_viewport.set_auto_scale(enabled);
         if enabled {
@@ -413,16 +524,20 @@ impl ChartModel {
             let _ = self.vertical_viewport.set_margins(top, bottom);
         }
     }
+    /// Locks or unlocks vertical navigation on the default right-side viewport.
     pub fn set_price_scale_locked(&mut self, locked: bool) {
         self.vertical_viewport.set_locked(locked);
     }
+    /// Sets inversion on the default right-side viewport.
     pub fn set_price_scale_inverted(&mut self, inverted: bool) {
         self.vertical_viewport.set_inverted(inverted);
     }
+    /// Sets horizontal and default vertical zoom factors.
     pub fn set_zoom(&mut self, x: f64, y: f64) {
         self.set_zoom_x(x);
         self.set_zoom_y(y);
     }
+    /// Sets the horizontal zoom factor and reports whether the value was accepted.
     pub fn set_zoom_x(&mut self, value: f64) -> bool {
         if !value.is_finite() || value <= 0.0 {
             return false;
@@ -430,16 +545,20 @@ impl ChartModel {
         self.horizontal_viewport
             .set_bar_spacing(crate::horizontal_viewport::DEFAULT_BAR_SPACING * value)
     }
+    /// Sets the default vertical zoom factor and reports whether the value was accepted.
     pub fn set_zoom_y(&mut self, value: f64) -> bool {
         self.vertical_viewport.set_zoom_preserving_auto_scale(value)
     }
+    /// Sets the horizontal right offset and reports whether the value was accepted.
     pub fn set_right_offset(&mut self, value: f64) -> bool {
         self.horizontal_viewport.set_right_offset(value)
     }
+    /// Sets the default vertical offset and reports whether the value was accepted.
     pub fn set_offset_y(&mut self, value: f64) -> bool {
         self.vertical_viewport
             .set_offset_preserving_auto_scale(value)
     }
+    /// Clamps horizontal and vertical panning to the available candle bounds.
     pub fn clamp_pan_to_candles(
         &mut self,
         last_logical_index: Option<usize>,
@@ -448,6 +567,7 @@ impl ChartModel {
         self.horizontal_viewport
             .clamp_pan_to_data(last_logical_index, screen_width, 0.05)
     }
+    /// Clamps the horizontal zoom to the available candle count and plot width.
     pub fn clamp_zoom_to_candles(&mut self, candle_count: usize, screen_width: f64) -> bool {
         if candle_count == 0 || !screen_width.is_finite() || screen_width <= 0.0 {
             return false;
@@ -456,6 +576,7 @@ impl ChartModel {
             .set_bar_spacing(self.horizontal_viewport.bar_spacing())
     }
     #[expect(clippy::too_many_arguments)]
+    /// Applies anchored zoom using normalized horizontal and vertical pointer coordinates.
     pub fn zoom_to_at_normalized(
         &mut self,
         zoom_x: f64,
@@ -485,12 +606,14 @@ impl ChartModel {
             .zoom_to_at(zoom_y, center_y.clamp(0.0, 1.0));
         changed_x || changed_y
     }
+    /// Pans the chart horizontally and vertically by pixel deltas.
     pub fn pan_by_chart_pixels(&mut self, dx: f64, dy: f64, screen_height: f64) -> (bool, bool) {
         (
             self.horizontal_viewport.pan_by_pixels(dx),
             self.vertical_viewport.pan_by_pixels(dy, screen_height),
         )
     }
+    /// Applies anchored zoom at a chart-space point.
     pub fn zoom_to_at(
         &mut self,
         horizontal_spacing: f64,
@@ -512,6 +635,7 @@ impl ChartModel {
         (horizontal_changed, vertical_changed)
     }
 
+    /// Pans the chart by pixel deltas.
     pub fn pan_by_pixels(
         &mut self,
         delta_x: f64,
@@ -524,6 +648,7 @@ impl ChartModel {
         )
     }
 
+    /// Centers the horizontal viewport on a logical time index.
     pub fn center_on_logical(
         &mut self,
         logical_index: f64,
@@ -534,6 +659,7 @@ impl ChartModel {
             .center_on_logical(logical_index, last_logical_index, screen_width)
     }
 
+    /// Fits a logical time range into the horizontal viewport.
     pub fn fit_logical_range(
         &mut self,
         range: crate::logical_range::LogicalRange,
@@ -544,11 +670,13 @@ impl ChartModel {
             .fit_logical_range(range, last_logical_index, screen_width)
     }
 
+    /// Fits all logical data points into the horizontal viewport.
     pub fn fit_content(&mut self, logical_count: usize, screen_width: f64) -> bool {
         self.horizontal_viewport
             .fit_content(logical_count, screen_width)
     }
 
+    /// Resets the horizontal and all default and overlay vertical viewports.
     pub fn reset_viewports(&mut self) {
         self.horizontal_viewport.reset();
         self.vertical_viewport.reset();
@@ -558,6 +686,7 @@ impl ChartModel {
         }
     }
 
+    /// Resizes the horizontal viewport while applying the configured range-preservation policy.
     pub fn resize_horizontal(
         &mut self,
         previous_width: f64,
@@ -1128,6 +1257,59 @@ mod tests {
         assert_ne!(
             model.overlay_vertical_viewport(overlay_scale).unwrap(),
             &overlay_before
+        );
+    }
+
+    #[test]
+    fn price_axis_counts_include_active_default_and_explicit_scales_only() {
+        let mut model = ChartModel::new();
+        let candle_id = SeriesId::new(1);
+        let histogram_id = SeriesId::new(2);
+        let left_scale = PriceScaleId::new(10);
+        let right_scale = PriceScaleId::new(11);
+        let overlay_scale = PriceScaleId::new(12);
+        model.add_series(CandlestickSeries::new(candle_id)).unwrap();
+        model
+            .add_histogram_series(HistogramSeries::new(histogram_id))
+            .unwrap();
+        model
+            .assign_series_to_default_scale(candle_id, PriceScaleSide::Left)
+            .unwrap();
+        let mut left = PriceScale::new(left_scale);
+        left.set_side(PriceScaleSide::Left);
+        model.add_price_scale(left).unwrap();
+        model.add_price_scale(PriceScale::new(right_scale)).unwrap();
+        let mut overlay = PriceScale::new(overlay_scale);
+        overlay.set_side(PriceScaleSide::Overlay);
+        model.add_price_scale(overlay).unwrap();
+        model
+            .assign_series_to_scale(histogram_id, left_scale)
+            .unwrap();
+
+        assert_eq!(model.price_axis_counts(), (2, 1));
+        assert_eq!(
+            model.price_axis_series_targets(),
+            (vec![Some(candle_id), Some(histogram_id)], vec![None])
+        );
+
+        model.unassign_series_from_scale(histogram_id);
+        model
+            .assign_series_to_scale(histogram_id, right_scale)
+            .unwrap();
+        assert_eq!(model.price_axis_counts(), (1, 2));
+        assert_eq!(
+            model.price_axis_series_targets(),
+            (vec![Some(candle_id)], vec![None, Some(histogram_id)])
+        );
+
+        model.unassign_series_from_scale(histogram_id);
+        model
+            .assign_series_to_scale(histogram_id, overlay_scale)
+            .unwrap();
+        assert_eq!(model.price_axis_counts(), (1, 1));
+        assert_eq!(
+            model.price_axis_series_targets(),
+            (vec![Some(candle_id)], vec![None])
         );
     }
 

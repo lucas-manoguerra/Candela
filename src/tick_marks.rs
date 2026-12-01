@@ -1,3 +1,5 @@
+//! Weighted time-axis tick selection and incremental cache maintenance.
+
 use std::collections::{BTreeMap, HashSet};
 
 use crate::time::TickMarkWeight;

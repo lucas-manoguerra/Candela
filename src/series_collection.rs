@@ -1,9 +1,13 @@
+//! Typed series registry and shared time-scale indexing.
+
 use crate::histogram::HistogramSeries;
 use crate::price_format::PriceFormat;
 use crate::series::{CandlestickPoint, CandlestickSeries, SeriesError, SeriesId};
 use crate::time_scale::TimeScale;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Errors returned when managing typed series and synchronized observations.
+#[allow(missing_docs)]
 pub enum SeriesCollectionError {
     DuplicateSeriesId(SeriesId),
     UnknownSeriesId(SeriesId),
@@ -25,12 +29,15 @@ impl From<SeriesError> for SeriesCollectionError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// A typed chart series stored by the chart model.
+#[allow(missing_docs)]
 pub enum ChartSeries {
     Candlestick(CandlestickSeries),
     Histogram(HistogramSeries),
 }
 
 impl ChartSeries {
+    /// Returns the stable identity of this chart series.
     pub const fn id(&self) -> SeriesId {
         match self {
             Self::Candlestick(series) => series.id(),
@@ -76,6 +83,7 @@ impl ChartSeriesRef<'_> {
         }
     }
 
+    /// Returns the stable identity of this chart series.
     pub const fn id(self) -> SeriesId {
         match self {
             Self::Candlestick(series) => series.id(),

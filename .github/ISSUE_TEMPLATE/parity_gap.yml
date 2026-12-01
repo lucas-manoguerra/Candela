@@ -1,0 +1,30 @@
+﻿name: Lightweight Charts parity gap
+description: Track a behavior or API gap against the v5.3.0 reference.
+title: "[Parity]: "
+labels: ["parity", "needs-triage"]
+body:
+  - type: input
+    id: upstream
+    attributes:
+      label: Upstream reference
+      placeholder: URL or source path in Lightweight Charts v5.3.0
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected upstream behavior
+    validations:
+      required: true
+  - type: textarea
+    id: candela
+    attributes:
+      label: Current Candela behavior
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+    validations:
+      required: true

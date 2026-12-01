@@ -1,3 +1,5 @@
+//! ICU4X-backed locale-aware date and time formatting.
+
 use crate::tick_mark_formatter::{TickMarkFormatter, TickMarkType};
 use icu_calendar::Iso;
 use icu_datetime::fieldsets::{D, M, T, Y, YMD};
@@ -8,6 +10,9 @@ use icu_locale::Locale;
 use std::fmt;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Errors returned while constructing or using ICU4X date and time formatters.
+/// Errors returned while constructing or using ICU4X date and time formatters.
+#[allow(missing_docs)]
 pub enum IcuLocalizationError {
     InvalidLocale(String),
     FormatterUnavailable(String),
@@ -31,6 +36,7 @@ impl fmt::Display for IcuLocalizationError {
 
 impl std::error::Error for IcuLocalizationError {}
 
+/// ICU4X-backed date and time formatter configured for one BCP 47 locale.
 pub struct IcuDateTimeFormatter {
     locale: Locale,
     year_formatter: DateTimeFormatter<Y>,
@@ -44,6 +50,7 @@ pub struct IcuDateTimeFormatter {
 }
 
 impl IcuDateTimeFormatter {
+    /// Creates an ICU4X formatter for a validated BCP 47 locale identifier.
     pub fn new(locale: &str) -> Result<Self, IcuLocalizationError> {
         let locale_id = Locale::try_from_str(locale)
             .map_err(|_| IcuLocalizationError::InvalidLocale(locale.to_owned()))?;
@@ -83,15 +90,18 @@ impl IcuDateTimeFormatter {
         })
     }
 
+    /// Returns the parsed locale used by this formatter.
     pub fn locale(&self) -> &Locale {
         &self.locale
     }
 
+    /// Formats a UTC timestamp as a locale-appropriate date.
     pub fn format_date(&self, timestamp_ms: i64) -> Result<String, IcuLocalizationError> {
         let date = date_from_timestamp(timestamp_ms)?;
         Ok(self.date_formatter.format(&date).to_string())
     }
 
+    /// Formats a UTC timestamp using an ICU date skeleton or pattern.
     pub fn format_date_pattern(
         &self,
         timestamp_ms: i64,
@@ -135,6 +145,7 @@ impl IcuDateTimeFormatter {
         Ok(output)
     }
 
+    /// Formats a UTC timestamp for a chart crosshair label.
     pub fn format_crosshair_time_label(
         &self,
         timestamp_ms: i64,
@@ -146,6 +157,7 @@ impl IcuDateTimeFormatter {
         ))
     }
 
+    /// Formats a UTC timestamp with optional seconds precision.
     pub fn format_time(
         &self,
         timestamp_ms: i64,
@@ -160,6 +172,7 @@ impl IcuDateTimeFormatter {
         Ok(formatted.to_string())
     }
 
+    /// Formats a UTC timestamp according to its time-axis tick category.
     pub fn format_tick_mark(
         &self,
         timestamp_ms: i64,

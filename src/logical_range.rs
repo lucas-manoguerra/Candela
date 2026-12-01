@@ -1,12 +1,16 @@
+//! Validated ranges over the chart time scale logical index domain.
+
 use crate::time_scale::TimeScale;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// A finite, ordered range in the chart time scale logical-index domain.
 pub struct LogicalRange {
     from: f64,
     to: f64,
 }
 
 impl LogicalRange {
+    /// Creates a finite logical range when the start does not exceed the end.
     pub fn new(from: f64, to: f64) -> Option<Self> {
         if !from.is_finite() || !to.is_finite() || from > to {
             return None;
@@ -14,22 +18,27 @@ impl LogicalRange {
         Some(Self { from, to })
     }
 
+    /// Returns the first logical coordinate in the range.
     pub fn from(&self) -> f64 {
         self.from
     }
 
+    /// Returns the final logical coordinate in the range.
     pub fn to(&self) -> f64 {
         self.to
     }
 
+    /// Returns the distance between the range endpoints.
     pub fn length(&self) -> f64 {
         self.to - self.from
     }
 
+    /// Returns whether a logical coordinate lies inside this range.
     pub fn contains(&self, logical_index: f64) -> bool {
         logical_index.is_finite() && (self.from..=self.to).contains(&logical_index)
     }
 
+    /// Clips the range to the available logical data domain.
     pub fn intersection_with_data(&self, data_len: usize) -> Option<Self> {
         if data_len == 0 {
             return None;
@@ -38,6 +47,7 @@ impl LogicalRange {
         Self::new(self.from.max(0.0), self.to.min(last)).filter(|range| range.from <= range.to)
     }
 
+    /// Returns the inclusive data indices touched by this fractional range.
     pub fn visible_indices(&self, data_len: usize) -> Option<std::ops::RangeInclusive<usize>> {
         let intersection = self.intersection_with_data(data_len)?;
         let first = intersection.from.ceil() as usize;
@@ -45,6 +55,7 @@ impl LogicalRange {
         (first <= last).then_some(first..=last)
     }
 
+    /// Returns only data indices fully contained by the range.
     pub fn strict_indices(&self, data_len: usize) -> Option<std::ops::RangeInclusive<usize>> {
         let intersection = self.intersection_with_data(data_len)?;
         let first = intersection.from.floor() as usize;
@@ -52,6 +63,7 @@ impl LogicalRange {
         (first <= last).then_some(first..=last)
     }
 
+    /// Converts the range to timestamps without extrapolating beyond data points.
     pub fn to_strict_time_range(&self, time_scale: &TimeScale) -> Option<(i64, i64)> {
         let indices = self.strict_indices(time_scale.len())?;
         Some((
@@ -60,11 +72,13 @@ impl LogicalRange {
         ))
     }
 
+    /// Converts fractional endpoints to timestamps using logical interpolation.
     pub fn to_interpolated_time_range(&self, time_scale: &TimeScale) -> Option<(i64, i64)> {
         let intersection = self.intersection_with_data(time_scale.len())?;
         time_scale.interpolated_logical_range_to_time_range(intersection.from, intersection.to)
     }
 
+    /// Builds a logical range from timestamp endpoints on the supplied time scale.
     pub fn from_time_range(
         time_scale: &TimeScale,
         start_time_ms: i64,

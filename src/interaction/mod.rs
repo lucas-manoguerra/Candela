@@ -1,3 +1,5 @@
+//! Framework-neutral chart interaction contracts and controller.
+
 pub mod events;
 pub mod options;
 

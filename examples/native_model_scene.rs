@@ -1,8 +1,8 @@
-use apex_chart::histogram::{HistogramPoint, HistogramSeries};
-use apex_chart::layout::ChartLayout;
-use apex_chart::series::{CandlestickPoint, CandlestickSeries, SeriesId};
-use apex_chart::time_point::TimePoint;
-use apex_chart::{ChartModel, ChartScene, ChartSceneConfig};
+use candela_chart::histogram::{HistogramPoint, HistogramSeries};
+use candela_chart::layout::ChartLayout;
+use candela_chart::series::{CandlestickPoint, CandlestickSeries, SeriesId};
+use candela_chart::time_point::TimePoint;
+use candela_chart::{ChartModel, ChartScene, ChartSceneConfig};
 
 fn main() {
     let candle_id = SeriesId::new(1);

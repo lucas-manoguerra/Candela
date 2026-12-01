@@ -1,8 +1,12 @@
+//! Renderer-neutral hit-test contexts, results, and chart object selection.
+
 use crate::coordinates::{DataPoint, ScreenPoint};
 use crate::layout::ChartLayout;
 use crate::scene::ChartViewportSnapshot;
 
 #[derive(Debug, Clone, Copy)]
+/// Input coordinates and chart geometry required to resolve a pointer hit.
+#[allow(missing_docs)]
 pub struct HitTestContext<'a> {
     pub viewport: &'a ChartViewportSnapshot,
     pub layout: &'a ChartLayout,
@@ -12,6 +16,7 @@ pub struct HitTestContext<'a> {
 }
 
 impl<'a> HitTestContext<'a> {
+    /// Creates a hit-test context for one pointer position.
     pub fn new(
         viewport: &'a ChartViewportSnapshot,
         layout: &'a ChartLayout,
@@ -28,6 +33,7 @@ impl<'a> HitTestContext<'a> {
         }
     }
 
+    /// Returns whether the pointer lies inside the plot rectangle.
     pub fn is_inside_plot(&self) -> bool {
         if !self.layout.is_valid() || !self.layout.plot.is_valid() {
             return false;
@@ -39,6 +45,7 @@ impl<'a> HitTestContext<'a> {
             && self.screen_y <= plot.bottom
     }
 
+    /// Converts the pointer position into a logical index and market price.
     pub fn cursor_to_data(&self) -> Option<DataPoint> {
         if self.candle_count == 0 || !self.is_inside_plot() {
             return None;
@@ -62,6 +69,8 @@ impl<'a> HitTestContext<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// Semantic category of the chart object selected by hit testing.
+#[allow(missing_docs)]
 pub enum HitKind {
     Candle { index: usize },
     Series { series_id: HitSeriesId },
@@ -73,24 +82,33 @@ pub enum HitKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Stable identity assigned to a hit-testable series object.
 pub struct HitSeriesId(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Stable identity assigned to a drawing object.
 pub struct HitDrawingId(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Stable identity assigned to a marker object.
 pub struct HitMarkerId(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Stable identity assigned to an overlay object.
 pub struct HitOverlayId(pub u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Axis category that can receive a pointer hit.
+/// Axis category that can receive a pointer hit.
+#[allow(missing_docs)]
 pub enum HitAxis {
     Price,
     Time,
 }
 
 #[derive(Debug, Clone)]
+/// Resolved chart object together with its screen and data coordinates.
+#[allow(missing_docs)]
 pub struct HitResult {
     pub kind: HitKind,
     pub screen_point: ScreenPoint,

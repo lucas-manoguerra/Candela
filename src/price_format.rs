@@ -1,4 +1,9 @@
+//! Per-series price formatting rules and precision derivation.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The semantic formatting mode applied to a series price value.
+/// Semantic formatting modes available for series prices.
+#[allow(missing_docs)]
 pub enum PriceFormatKind {
     #[default]
     Price,
@@ -8,6 +13,7 @@ pub enum PriceFormatKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Validated per-series price formatting parameters.
 pub struct PriceFormat {
     kind: PriceFormatKind,
     precision: Option<u8>,
@@ -16,6 +22,9 @@ pub struct PriceFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Validation failures for price format configuration.
+/// Validation failures for price format configuration.
+#[allow(missing_docs)]
 pub enum PriceFormatError {
     InvalidPrecision,
     InvalidMinMove,
@@ -35,6 +44,7 @@ impl Default for PriceFormat {
 }
 
 impl PriceFormat {
+    /// Creates a validated price format with optional precision, minimum movement, and base.
     pub fn new(
         kind: PriceFormatKind,
         precision: Option<u8>,
@@ -69,32 +79,40 @@ impl PriceFormat {
         Ok(format)
     }
 
+    /// Returns the semantic formatting kind.
     pub const fn kind(self) -> PriceFormatKind {
         self.kind
     }
+    /// Returns explicitly configured decimal precision, if any.
     pub const fn precision(self) -> Option<u8> {
         self.precision
     }
+    /// Returns the configured minimum price movement.
     pub const fn min_move(self) -> f64 {
         self.min_move
     }
+    /// Returns the optional explicit scale base.
     pub const fn base(self) -> Option<f64> {
         self.base
     }
 
+    /// Returns the effective minimum price movement.
     pub fn resolved_min_move(self) -> f64 {
         self.base.map_or(self.min_move, |base| 1.0 / base)
     }
 
+    /// Returns the effective formatting base.
     pub fn resolved_base(self) -> f64 {
         self.base.unwrap_or(1.0 / self.min_move)
     }
 
+    /// Returns explicit precision or derives it from the minimum movement.
     pub fn resolved_precision(self) -> u8 {
         self.precision
             .unwrap_or_else(|| precision_by_min_move(self.min_move))
     }
 
+    /// Formats a finite value according to this price format.
     pub fn format(self, value: f64) -> Option<String> {
         if !value.is_finite() || self.kind == PriceFormatKind::Custom {
             return None;
@@ -111,6 +129,7 @@ impl PriceFormat {
     }
 }
 
+/// Derives decimal precision from a positive minimum price movement.
 pub fn precision_by_min_move(mut min_move: f64) -> u8 {
     if !min_move.is_finite() || min_move <= 0.0 {
         return 0;

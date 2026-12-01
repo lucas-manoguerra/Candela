@@ -1,3 +1,5 @@
+//! Bounded cache for formatted time-axis tick labels.
+
 use std::collections::{HashMap, VecDeque};
 
 use crate::tick_mark_formatter::{TickMarkFormatOptions, TickMarkFormatter, format_tick_mark};

@@ -1,6 +1,10 @@
+//! Time-axis tick category selection and label formatting contracts.
+
 use crate::time::{TickMarkWeight, civil_from_days};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Time-axis tick categories used to choose an appropriate date or time label.
+#[allow(missing_docs)]
 pub enum TickMarkType {
     Year,
     Month,
@@ -10,16 +14,21 @@ pub enum TickMarkType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// Context passed to a time-axis tick formatter.
+#[allow(missing_docs)]
 pub struct TickMarkFormatOptions {
     pub time_visible: bool,
     pub seconds_visible: bool,
 }
 
+/// Strategy contract for formatting time-axis tick labels.
 pub trait TickMarkFormatter {
+    /// Formats a timestamp for the supplied tick category.
     fn format(&self, timestamp_ms: i64, mark_type: TickMarkType) -> Option<String>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
+/// Default time-axis formatter using locale-aware date and time conventions.
 pub struct DefaultTickMarkFormatter;
 
 impl TickMarkFormatter for DefaultTickMarkFormatter {
@@ -67,6 +76,7 @@ pub fn tick_mark_type(weight: TickMarkWeight, options: TickMarkFormatOptions) ->
     }
 }
 
+#[cfg(test)]
 pub fn format_tick_mark(
     timestamp_ms: i64,
     weight: TickMarkWeight,

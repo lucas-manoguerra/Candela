@@ -1,3 +1,5 @@
+//! Framework-neutral controller that applies chart interaction events to model state.
+
 use super::options::InteractionOptions;
 use super::{
     AxisDoubleClickEvent, AxisPointerDownEvent, InteractionEvent, InteractionResult, PointerButton,
@@ -37,6 +39,8 @@ enum GestureState {
     },
 }
 
+/// Applies framework-neutral pointer, wheel, and axis events to chart model state.
+#[allow(missing_docs)]
 pub struct InteractionController {
     state: GestureState,
     screen_width: f64,
@@ -45,10 +49,12 @@ pub struct InteractionController {
 }
 
 impl InteractionController {
+    /// Creates an interaction controller with the supplied gesture policies.
     pub fn new(screen_width: f64, screen_height: f64) -> Self {
         Self::with_options(screen_width, screen_height, InteractionOptions::default())
     }
 
+    /// Creates a controller with explicit gesture and navigation policies.
     pub fn with_options(
         screen_width: f64,
         screen_height: f64,
@@ -62,10 +68,12 @@ impl InteractionController {
         }
     }
 
+    /// Returns the gesture and navigation policies used by this controller.
     pub fn options(&self) -> InteractionOptions {
         self.options
     }
 
+    /// Replaces the gesture and navigation policies.
     pub fn set_options(&mut self, options: InteractionOptions) {
         if self.options != options {
             self.options = options;
@@ -73,6 +81,7 @@ impl InteractionController {
         }
     }
 
+    /// Updates the chart dimensions and cancels any gesture tied to the previous layout.
     pub fn set_screen_size(&mut self, width: f64, height: f64) {
         let width = valid_dimension(width);
         let height = valid_dimension(height);
@@ -83,10 +92,12 @@ impl InteractionController {
         self.screen_height = height;
     }
 
+    /// Returns whether the controller is tracking an active pointer gesture.
     pub fn is_gesture_active(&self) -> bool {
         !matches!(self.state, GestureState::Idle)
     }
 
+    /// Applies an input event to the chart model and returns the resulting interaction effects.
     pub fn on_event(
         &mut self,
         viewport: &mut ChartModel,

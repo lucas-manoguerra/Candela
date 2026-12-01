@@ -1,11 +1,17 @@
+//! Horizontal navigation and logical-index to pixel coordinate transforms.
+
 use crate::logical_range::LogicalRange;
 
+/// Default horizontal distance between adjacent logical bars.
 pub const DEFAULT_BAR_SPACING: f64 = 20.0;
+/// Smallest horizontal bar spacing accepted by the viewport.
 pub const MIN_BAR_SPACING: f64 = 0.5;
+/// Largest horizontal bar spacing accepted by the viewport.
 pub const MAX_BAR_SPACING: f64 = 50.0;
 const FIT_MARGIN_RATIO: f64 = 0.05;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Horizontal navigation state and logical-index to pixel coordinate transforms.
 pub struct HorizontalViewport {
     bar_spacing: f64,
     right_offset: f64,
@@ -15,6 +21,7 @@ pub struct HorizontalViewport {
 }
 
 impl HorizontalViewport {
+    /// Creates a viewport with default spacing, limits, and right offset.
     pub fn new() -> Self {
         Self {
             bar_spacing: DEFAULT_BAR_SPACING,
@@ -25,30 +32,37 @@ impl HorizontalViewport {
         }
     }
 
+    /// Returns the horizontal distance between adjacent logical bars.
     pub fn bar_spacing(&self) -> f64 {
         self.bar_spacing
     }
 
+    /// Returns the empty-space offset after the latest logical bar.
     pub fn right_offset(&self) -> f64 {
         self.right_offset
     }
 
+    /// Returns the minimum allowed bar spacing.
     pub fn min_bar_spacing(&self) -> f64 {
         self.min_bar_spacing
     }
 
+    /// Returns the maximum allowed bar spacing.
     pub fn max_bar_spacing(&self) -> f64 {
         self.max_bar_spacing
     }
 
+    /// Returns whether the visible logical range is preserved on resize.
     pub fn lock_visible_time_range_on_resize(&self) -> bool {
         self.lock_visible_time_range_on_resize
     }
 
+    /// Configures whether container resizing preserves the visible logical range.
     pub fn set_lock_visible_time_range_on_resize(&mut self, enabled: bool) {
         self.lock_visible_time_range_on_resize = enabled;
     }
 
+    /// Resizes the viewport and applies its configured visible-range policy.
     pub fn resize_on_container_change(
         &mut self,
         previous_width: f64,
@@ -59,6 +73,7 @@ impl HorizontalViewport {
             && self.resize_preserving_visible_range(previous_width, next_width, last_logical_index)
     }
 
+    /// Sets valid bar-spacing bounds and clamps the current spacing if necessary.
     pub fn set_bar_spacing_limits(&mut self, min: f64, max: f64) -> bool {
         if !min.is_finite() || !max.is_finite() || min <= 0.0 || max < min {
             return false;
@@ -69,6 +84,7 @@ impl HorizontalViewport {
         true
     }
 
+    /// Sets horizontal bar spacing within the configured limits.
     pub fn set_bar_spacing(&mut self, spacing: f64) -> bool {
         if !spacing.is_finite() || spacing <= 0.0 {
             return false;
@@ -77,6 +93,7 @@ impl HorizontalViewport {
         true
     }
 
+    /// Sets the horizontal offset after the latest logical bar.
     pub fn set_right_offset(&mut self, right_offset: f64) -> bool {
         if !right_offset.is_finite() {
             return false;
@@ -85,11 +102,13 @@ impl HorizontalViewport {
         true
     }
 
+    /// Restores the default horizontal viewport state.
     pub fn reset(&mut self) {
         self.bar_spacing = DEFAULT_BAR_SPACING.clamp(self.min_bar_spacing, self.max_bar_spacing);
         self.right_offset = 0.0;
     }
 
+    /// Converts a logical data index into a horizontal pixel coordinate.
     pub fn logical_to_coordinate(
         &self,
         logical_index: f64,
@@ -105,6 +124,7 @@ impl HorizontalViewport {
         coordinate.is_finite().then_some(coordinate)
     }
 
+    /// Converts a horizontal pixel coordinate into a fractional logical index.
     pub fn coordinate_to_logical(
         &self,
         coordinate: f64,
@@ -121,6 +141,7 @@ impl HorizontalViewport {
         logical.is_finite().then_some(logical)
     }
 
+    /// Returns the logical range currently visible inside the plot width.
     pub fn visible_range(
         &self,
         last_logical_index: Option<usize>,
@@ -131,6 +152,7 @@ impl HorizontalViewport {
         LogicalRange::new(from, to)
     }
 
+    /// Changes plot width while retaining the previous visible logical endpoints.
     pub fn resize_preserving_visible_range(
         &mut self,
         previous_width: f64,
@@ -162,6 +184,7 @@ impl HorizontalViewport {
         true
     }
 
+    /// Clamps horizontal navigation so the viewport remains within data bounds.
     pub fn clamp_pan_to_data(
         &mut self,
         last_logical_index: Option<usize>,
@@ -193,6 +216,7 @@ impl HorizontalViewport {
         true
     }
 
+    /// Pans the horizontal viewport by a pixel delta.
     pub fn pan_by_pixels(&mut self, delta_pixels: f64) -> bool {
         if !delta_pixels.is_finite() {
             return false;
@@ -205,6 +229,7 @@ impl HorizontalViewport {
         true
     }
 
+    /// Changes bar spacing while keeping the logical point under the anchor fixed.
     pub fn zoom_to_at(
         &mut self,
         next_spacing: f64,
@@ -234,6 +259,7 @@ impl HorizontalViewport {
         true
     }
 
+    /// Centers the viewport on a logical data index.
     pub fn center_on_logical(
         &mut self,
         logical_index: f64,
@@ -254,6 +280,7 @@ impl HorizontalViewport {
         true
     }
 
+    /// Fits a logical range into the available horizontal plot width.
     pub fn fit_logical_range(
         &mut self,
         range: LogicalRange,
@@ -284,6 +311,7 @@ impl HorizontalViewport {
         changed
     }
 
+    /// Fits all logical data points into the available plot width.
     pub fn fit_content(&mut self, logical_count: usize, width: f64) -> bool {
         if logical_count == 0 {
             return false;

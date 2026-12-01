@@ -1,3 +1,5 @@
+//! Renderer-neutral candle and histogram render data generation.
+
 use crate::coordinates::VisibleRange;
 use crate::histogram::HistogramPoint;
 use crate::price_scale::PriceScaleType;
@@ -5,6 +7,8 @@ use crate::rendering::{CandleRender, RenderColor, VolumeBarRender};
 use crate::series::CandlestickPoint;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Visual parameters applied when converting candlestick and histogram data into render primitives.
+#[allow(missing_docs)]
 pub struct SeriesRenderStyle {
     pub bullish_color: RenderColor,
     pub bearish_color: RenderColor,
@@ -309,13 +313,13 @@ mod tests {
     }
 
     #[test]
-    fn invalid_logarithmic_prices_produce_non_finite_coordinates() {
+    fn logarithmic_series_rendering_supports_negative_prices() {
         let time = TimePoint::new(0, 60_000, 60_000).unwrap();
         let candles = [CandlestickPoint::new(time, -2.0, -1.0, -3.0, -2.5).unwrap()];
         let histograms = [HistogramPoint::new(time, 10.0).unwrap()];
         let mut scale_context = context(VisibleRange::new(0, 0));
         scale_context.price_scale_type = PriceScaleType::Logarithmic;
         let (renders, _) = build_series_render_data(&candles, &histograms, scale_context);
-        assert!(!renders[0].open_y.is_finite());
+        assert!(renders[0].open_y.is_finite());
     }
 }

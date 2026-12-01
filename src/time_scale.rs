@@ -1,3 +1,5 @@
+//! Shared sorted time index and logical coordinate conversion.
+
 use crate::series::CandlestickPoint;
 use crate::time::TickMarkWeight;
 use crate::time::fill_tick_mark_weights_milliseconds;
@@ -5,16 +7,19 @@ use crate::time::tick_mark_weight_between_milliseconds;
 use crate::time_point::TimePoint;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Shared sorted timestamp index used to convert between time and logical coordinates.
 pub struct TimeScale {
     timestamps_ms: Vec<i64>,
     tick_mark_weights: Vec<TickMarkWeight>,
 }
 
 impl TimeScale {
+    /// Creates an empty time scale.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Replaces the scale contents with sorted unique timestamps.
     pub fn rebuild<I>(&mut self, timestamps: I)
     where
         I: IntoIterator<Item = i64>,
@@ -26,6 +31,7 @@ impl TimeScale {
         self.tick_mark_weights = fill_tick_mark_weights_milliseconds(&self.timestamps_ms, 0);
     }
 
+    /// Appends a strictly increasing timestamp and its corresponding tick weight.
     pub fn push(&mut self, timestamp_ms: i64) -> bool {
         if self
             .timestamps_ms
@@ -47,26 +53,32 @@ impl TimeScale {
         true
     }
 
+    /// Returns the number of unique timestamps in the scale.
     pub fn len(&self) -> usize {
         self.timestamps_ms.len()
     }
 
+    /// Returns whether the scale contains no timestamps.
     pub fn is_empty(&self) -> bool {
         self.timestamps_ms.is_empty()
     }
 
+    /// Returns the ordered unique UTC timestamps.
     pub fn timestamps(&self) -> &[i64] {
         &self.timestamps_ms
     }
 
+    /// Returns the tick granularity weight aligned with each timestamp.
     pub fn tick_mark_weights(&self) -> &[TickMarkWeight] {
         &self.tick_mark_weights
     }
 
+    /// Returns the exact integer index of a timestamp when it exists.
     pub fn logical_index(&self, timestamp_ms: i64) -> Option<usize> {
         self.timestamps_ms.binary_search(&timestamp_ms).ok()
     }
 
+    /// Rebuilds the shared scale from timestamp iterators belonging to multiple series.
     pub fn rebuild_from_series<I, S>(&mut self, series: I)
     where
         I: IntoIterator<Item = S>,
@@ -75,6 +87,7 @@ impl TimeScale {
         self.rebuild(series.into_iter().flatten());
     }
 
+    /// Maps a timestamp range to the logical indices of existing data points.
     pub fn time_range_to_logical_range(
         &self,
         start_time_ms: i64,
@@ -94,6 +107,7 @@ impl TimeScale {
         ))
     }
 
+    /// Maps timestamp endpoints to fractional logical coordinates by interpolation.
     pub fn interpolated_time_range_to_logical_range(
         &self,
         start_time_ms: i64,
@@ -113,6 +127,7 @@ impl TimeScale {
         ))
     }
 
+    /// Returns the inclusive index interval intersecting a timestamp range.
     pub fn indices_in_time_range(
         &self,
         start_time_ms: i64,
@@ -136,6 +151,7 @@ impl TimeScale {
         }
     }
 
+    /// Maps fractional logical endpoints to interpolated UTC timestamps.
     pub fn interpolated_logical_range_to_time_range(
         &self,
         first_logical: f64,
@@ -151,10 +167,12 @@ impl TimeScale {
         ))
     }
 
+    /// Returns the exact logical index for a timestamp already present in the scale.
     pub fn time_to_logical(&self, timestamp_ms: i64) -> Option<f64> {
         self.logical_index(timestamp_ms).map(|index| index as f64)
     }
 
+    /// Returns the nearest logical index, clamped to the available timestamp domain.
     pub fn time_to_logical_nearest(&self, timestamp_ms: i64) -> Option<f64> {
         let first = *self.timestamps_ms.first()?;
         let last = *self.timestamps_ms.last()?;
@@ -170,6 +188,7 @@ impl TimeScale {
         Some(index as f64)
     }
 
+    /// Maps a timestamp to a fractional logical index using adjacent scale points.
     pub fn interpolate_time_to_logical(&self, timestamp_ms: i64) -> Option<f64> {
         if self.timestamps_ms.is_empty() {
             return None;
@@ -194,6 +213,7 @@ impl TimeScale {
         }
     }
 
+    /// Returns the exact timestamp at an integer logical index.
     pub fn logical_to_time_point(&self, logical_index: f64) -> Option<i64> {
         if !logical_index.is_finite()
             || logical_index.fract() != 0.0
@@ -205,6 +225,7 @@ impl TimeScale {
         Some(self.timestamps_ms[logical_index as usize])
     }
 
+    /// Maps a fractional logical index to an interpolated UTC timestamp.
     pub fn interpolate_logical_to_time(&self, logical_index: f64) -> Option<i64> {
         if self.timestamps_ms.is_empty()
             || !logical_index.is_finite()
@@ -233,6 +254,7 @@ impl TimeScale {
         Some(interpolated.round() as i64)
     }
 
+    /// Formats a timestamp using the default UTC time label representation.
     pub fn format_time_label(timestamp_ms: i64) -> String {
         let seconds = timestamp_ms.div_euclid(1_000);
         let days = seconds.div_euclid(86_400);
@@ -243,6 +265,7 @@ impl TimeScale {
         format!("{day:02}/{month:02} {hour:02}:{minute:02} UTC")
     }
 
+    /// Formats a timestamp according to tick spacing and the previous label.
     pub fn format_time_axis_label(
         timestamp_ms: i64,
         tick_interval_ms: i64,
@@ -285,10 +308,12 @@ impl TimeScale {
         format!("{hour:02}:{minute:02}")
     }
 
+    /// Formats the opening and closing timestamps of a time interval.
     pub fn format_time_point(time_point: TimePoint) -> String {
         Self::format_time_label(time_point.open_time_ms())
     }
 
+    /// Resolves a fractional logical index to a timestamp using candlestick observations.
     pub fn logical_time_timestamp_ms(
         points: &[CandlestickPoint],
         logical_index: f64,
@@ -314,6 +339,7 @@ impl TimeScale {
         Some(timestamp as i64)
     }
 
+    /// Formats the time label associated with a logical data index.
     pub fn format_logical_time_label(points: &[CandlestickPoint], logical_index: f64) -> String {
         Self::logical_time_timestamp_ms(points, logical_index)
             .map(|timestamp| {
