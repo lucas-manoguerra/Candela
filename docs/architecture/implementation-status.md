@@ -29,7 +29,7 @@ The complete upstream v5.3.0 surface remains larger than the current implementat
 - Complete histogram panel semantics, including dedicated volume-panel assignment, autoscale behavior, and renderer integration for independent histogram layers.
 - Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
 - Full time-scale parity: renderer-measured label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
-- Pane-specific price-axis placement and crosshair/grid composition; series scene layers carry pane identity and render geometry within weighted pane rectangles, and autoscale range queries are now scoped to a pane plus its default or overlay scale.
+- Crosshair/grid composition and complete pane lifecycle integration; series geometry, price-axis targets/labels/current-price markers, and autoscale queries now resolve against pane identity, weighted rectangles, and pane-owned vertical viewports.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
 - Remaining upstream series types, series options, markers, price lines, and other chart primitives.

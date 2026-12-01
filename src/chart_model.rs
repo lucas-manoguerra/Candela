@@ -45,6 +45,9 @@ impl From<PaneCollectionError> for ChartModelError {
     }
 }
 
+/// Series targets for the visible left and right price-axis columns.
+pub type PriceAxisSeriesTargets = (Vec<Option<SeriesId>>, Vec<Option<SeriesId>>);
+
 #[derive(Debug, Clone, PartialEq)]
 struct PaneVerticalViewports {
     left: VerticalViewport,
@@ -636,10 +639,58 @@ impl ChartModel {
         (left, right)
     }
 
+    /// Returns the series targets for each visible price-axis column in one pane.
+    pub fn price_axis_series_targets_for_pane(
+        &self,
+        pane_id: PaneId,
+    ) -> Option<PriceAxisSeriesTargets> {
+        if !self.panes.contains(pane_id) {
+            return None;
+        }
+        let mut left = Vec::new();
+        let mut right = vec![None];
+        let left_default_source = self
+            .series
+            .iter()
+            .filter(|series| {
+                self.pane_for_series(series.id()) == pane_id
+                    && self.price_scales.scale_for_series(series.id()).is_none()
+                    && self.default_scale_side_for_series(series.id()) == PriceScaleSide::Left
+            })
+            .min_by_key(|series| self.series.series_order(series.id()).unwrap_or(usize::MAX))
+            .map(|series| series.id());
+        if let Some(series_id) = left_default_source {
+            left.push(Some(series_id));
+        }
+        for scale in self.price_scales.scales() {
+            let Some(series_id) = self
+                .price_scales
+                .series_for_scale(scale.id())
+                .filter(|series_id| self.pane_for_series(*series_id) == pane_id)
+                .min_by_key(|series_id| self.series.series_order(*series_id).unwrap_or(usize::MAX))
+            else {
+                continue;
+            };
+            match scale.side() {
+                PriceScaleSide::Left => left.push(Some(series_id)),
+                PriceScaleSide::Right => right.push(Some(series_id)),
+                PriceScaleSide::Overlay => {}
+            }
+        }
+        Some((left, right))
+    }
+
+    /// Returns the maximum number of left and right axis columns required by any pane.
+    pub fn price_axis_counts_for_panes(&self) -> (usize, usize) {
+        self.panes.panes().iter().fold((0, 0), |counts, pane| {
+            let (left, right) = self.price_axis_series_targets_for_pane(pane.id()).unwrap();
+            (counts.0.max(left.len()), counts.1.max(right.len()))
+        })
+    }
+
     /// Returns the number of reserved left and right price-axis columns.
     pub fn price_axis_counts(&self) -> (usize, usize) {
-        let (left, right) = self.price_axis_series_targets();
-        (left.len(), right.len())
+        self.price_axis_counts_for_panes()
     }
 
     pub(crate) fn price_scales(&self) -> &PriceScaleCollection {
@@ -1050,6 +1101,48 @@ mod tests {
         assert!(model.remove_series(histogram_id).is_some());
         assert_eq!(model.remove_pane(pane_id).unwrap().unwrap().id(), pane_id);
         assert_eq!(model.panes().len(), 1);
+    }
+
+    #[test]
+    fn price_axis_targets_are_scoped_to_their_assigned_pane() {
+        let mut model = ChartModel::new();
+        let primary_id = SeriesId::new(9_321);
+        let secondary_id = SeriesId::new(9_322);
+        let pane_id = PaneId::new(9_323);
+        let overlay_id = PriceScaleId::new(9_324);
+        model
+            .add_series(CandlestickSeries::new(primary_id))
+            .unwrap();
+        model
+            .add_series(CandlestickSeries::new(secondary_id))
+            .unwrap();
+        model.add_pane(pane_id, 1.0).unwrap();
+        model.assign_series_to_pane(secondary_id, pane_id).unwrap();
+        model
+            .assign_series_to_default_scale(primary_id, PriceScaleSide::Left)
+            .unwrap();
+        let mut overlay = PriceScale::new(overlay_id);
+        overlay.set_side(PriceScaleSide::Right);
+        model.add_price_scale(overlay).unwrap();
+        model
+            .assign_series_to_scale(secondary_id, overlay_id)
+            .unwrap();
+
+        let (primary_left, primary_right) = model
+            .price_axis_series_targets_for_pane(PaneId::PRIMARY)
+            .unwrap();
+        let (secondary_left, secondary_right) =
+            model.price_axis_series_targets_for_pane(pane_id).unwrap();
+        assert_eq!(primary_left, vec![Some(primary_id)]);
+        assert_eq!(primary_right, vec![None]);
+        assert!(secondary_left.is_empty());
+        assert_eq!(secondary_right, vec![None, Some(secondary_id)]);
+        assert_eq!(model.price_axis_counts_for_panes(), (1, 2));
+        assert!(
+            model
+                .price_axis_series_targets_for_pane(PaneId::new(99_999))
+                .is_none()
+        );
     }
 
     #[test]

@@ -82,6 +82,17 @@ impl ChartLayout {
     /// Returns an empty layout when no panes are supplied, a pane has an invalid weight, or
     /// the available plot height cannot provide at least 16 pixels to every pane.
     pub fn compute_with_panes(full_width: f64, full_height: f64, panes: &[Pane]) -> Self {
+        Self::compute_with_panes_and_price_axis_counts(full_width, full_height, 0, 1, panes)
+    }
+
+    /// Computes weighted pane rectangles while reserving the requested price-axis columns.
+    pub fn compute_with_panes_and_price_axis_counts(
+        full_width: f64,
+        full_height: f64,
+        left_axis_count: usize,
+        right_axis_count: usize,
+        panes: &[Pane],
+    ) -> Self {
         if panes.is_empty()
             || panes
                 .iter()
@@ -90,7 +101,12 @@ impl ChartLayout {
             return Self::empty();
         }
 
-        let mut layout = Self::compute(full_width, full_height);
+        let mut layout = Self::compute_with_price_axis_counts(
+            full_width,
+            full_height,
+            left_axis_count,
+            right_axis_count,
+        );
         if !layout.is_valid() {
             return layout;
         }
@@ -614,6 +630,30 @@ mod tests {
         assert_eq!(
             layout.additional_panes[1].rect.bottom,
             layout.volume_panel.top
+        );
+    }
+
+    #[test]
+    fn pane_layout_reserves_axis_columns_before_weighted_allocation() {
+        let mut panes = crate::pane::PaneCollection::new();
+        panes.add_pane(PaneId::new(41), 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            1200.0,
+            800.0,
+            2,
+            3,
+            panes.panes(),
+        );
+        assert!(layout.is_valid());
+        assert_eq!(layout.left_price_axes.len(), 2);
+        assert_eq!(layout.right_price_axes.len(), 3);
+        assert_eq!(
+            layout.pane_rect(PaneId::PRIMARY).unwrap().left,
+            layout.plot.left
+        );
+        assert_eq!(
+            layout.pane_rect(PaneId::new(41)).unwrap().right,
+            layout.plot.right
         );
     }
 
