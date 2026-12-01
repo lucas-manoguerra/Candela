@@ -56,6 +56,7 @@ struct TradingExample {
     interval: Interval,
     candles: Vec<MarketCandle>,
     status: String,
+    history_loaded: bool,
 }
 
 impl TradingExample {
@@ -72,6 +73,7 @@ impl TradingExample {
             interval: Interval::OneMinute,
             candles: Vec::new(),
             status: "Connecting to Binance...".to_owned(),
+            history_loaded: false,
         }
     }
 
@@ -81,6 +83,7 @@ impl TradingExample {
                 if self.symbol != symbol {
                     self.symbol = symbol;
                     self.candles.clear();
+                    self.history_loaded = false;
                     self.status = format!("Loading {} | {}...", self.symbol, self.interval);
                 }
             }
@@ -88,6 +91,7 @@ impl TradingExample {
                 if self.interval != interval {
                     self.interval = interval;
                     self.candles.clear();
+                    self.history_loaded = false;
                     self.status = format!("Loading {} | {}...", self.symbol, self.interval);
                 }
             }
@@ -100,6 +104,7 @@ impl TradingExample {
                     match event {
                         MarketEvent::Historical(candles) => {
                             merge_history(&mut self.candles, candles);
+                            self.history_loaded = true;
                             self.status =
                                 format!("{} candles | waiting for live stream", self.candles.len());
                         }
@@ -155,6 +160,7 @@ impl TradingExample {
                         interval: self.interval,
                         status: self.status.clone(),
                         symbol: self.symbol.clone(),
+                        history_loaded: self.history_loaded,
                     })
                     .width(Length::Fill)
                     .height(Length::Fill),
@@ -217,6 +223,7 @@ struct ChartCanvas {
     interval: Interval,
     status: String,
     symbol: String,
+    history_loaded: bool,
 }
 
 struct ChartCanvasState {
@@ -254,14 +261,39 @@ impl Program<Message> for ChartCanvas {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
-        let position = cursor.position_in(bounds)?;
         let layout = ChartLayout::compute(bounds.width as f64, bounds.height as f64);
         if !layout.is_valid() {
             return None;
         }
         let mut model = state.model.borrow_mut();
         let mut interaction = state.interaction.borrow_mut();
-        interaction.set_screen_size(bounds.width as f64, bounds.height as f64);
+        // Iced delivers a captured button release even when the cursor has left
+        // the canvas. Release the controller before asking for an in-bounds cursor.
+        if let canvas::Event::Mouse(mouse::Event::ButtonReleased(button)) = event {
+            let button = match button {
+                mouse::Button::Left => PointerButton::Primary,
+                mouse::Button::Right => PointerButton::Secondary,
+                mouse::Button::Middle => PointerButton::Middle,
+                _ => return None,
+            };
+            let release = InteractionEvent::PointerUp(PointerUpEvent { button });
+            let _ = interaction.on_event_in_pane_with_geometry(
+                &mut model,
+                self.candles.len(),
+                &release,
+                PaneId::PRIMARY,
+                layout.plot.top,
+                layout.plot.height(),
+            );
+            return Some(canvas::Action::request_redraw());
+        }
+        let position = cursor.position_in(bounds)?;
+        let x_in_plot = position.x as f64 - layout.plot.left;
+        let in_plot = x_in_plot >= 0.0
+            && x_in_plot <= layout.plot_width()
+            && position.y as f64 >= layout.plot.top
+            && position.y as f64 <= layout.plot.bottom;
+        interaction.set_screen_size(layout.plot_width(), bounds.height as f64);
         let modifiers = Modifiers::default();
         let pointer_button = |button| match button {
             mouse::Button::Left => Some(PointerButton::Primary),
@@ -270,27 +302,24 @@ impl Program<Message> for ChartCanvas {
             _ => None,
         };
         let interaction_event = match event {
-            canvas::Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(button)) if in_plot => {
                 let button = pointer_button(*button)?;
                 InteractionEvent::PointerDown(PointerDownEvent {
                     button,
-                    x: position.x as f64,
+                    x: x_in_plot,
                     y: position.y as f64,
                     modifiers,
                 })
             }
-            canvas::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
-                InteractionEvent::PointerUp(PointerUpEvent {
-                    button: pointer_button(*button)?,
-                })
-            }
-            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. })
+                if interaction.is_gesture_active() =>
+            {
                 InteractionEvent::PointerDrag(PointerDragEvent {
-                    x: position.x as f64,
+                    x: x_in_plot,
                     y: position.y as f64,
                 })
             }
-            canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+            canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) if in_plot => {
                 let (delta_x, delta_y) = match delta {
                     mouse::ScrollDelta::Lines { x, y } => (*x as f64 * 40.0, *y as f64 * 40.0),
                     mouse::ScrollDelta::Pixels { x, y } => (*x as f64, *y as f64),
@@ -299,7 +328,7 @@ impl Program<Message> for ChartCanvas {
                     axis: None,
                     delta_x,
                     delta_y,
-                    x: position.x as f64,
+                    x: x_in_plot,
                     y: position.y as f64,
                     modifiers,
                 })
@@ -363,6 +392,7 @@ impl Program<Message> for ChartCanvas {
             self.interval,
             bounds.width,
             bounds.height,
+            self.history_loaded,
             &mut needs_fit_content,
         ) else {
             return vec![frame.into_geometry()];
@@ -379,6 +409,7 @@ fn build_scene(
     interval: Interval,
     width: f32,
     height: f32,
+    history_loaded: bool,
     needs_fit_content: &mut bool,
 ) -> Option<(RenderLayer, RenderLayer, ChartLayout)> {
     let mut candle_points = Vec::with_capacity(candles.len());
@@ -404,7 +435,7 @@ fn build_scene(
     if !layout.is_valid() {
         return None;
     }
-    if *needs_fit_content {
+    if *needs_fit_content && history_loaded {
         model.fit_content(logical_count, layout.plot_width());
         *needs_fit_content = false;
     }
