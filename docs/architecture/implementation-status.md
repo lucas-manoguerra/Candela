@@ -33,7 +33,7 @@ The complete upstream v5.3.0 surface remains larger than the current implementat
 - Remaining upstream volume-scale configuration and presentation details beyond the current paired volume-panel and independent histogram-pane composition.
 - Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
 - Full time-scale parity: renderer-measured label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
-- Remaining pane interaction lifecycle: axis auto-fit policy, pane-aware hit testing, and renderer line-extent integration. Primary drag pan, secondary drag zoom, pane-local plot wheel zoom, series-targeted axis gestures, and pane-specific price-axis/grid/crosshair composition are implemented.
+- Remaining pane interaction lifecycle: unqualified left/overlay-axis target resolution, pane-aware hit testing, and renderer line-extent integration. Default right-axis auto-fit, primary drag pan, secondary drag zoom, pane-local plot wheel zoom, series-targeted axis gestures, and pane-specific price-axis/grid/crosshair composition are implemented.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
 - Remaining upstream series types, series options, markers, price lines, and other chart primitives.
