@@ -872,11 +872,7 @@ impl CrosshairLabelRenderHitTest {
         index: f64,
         tolerance: f64,
     ) -> Option<Self> {
-        if (axis == super::HitAxis::Price && !price.is_finite())
-            || !index.is_finite()
-            || !tolerance.is_finite()
-            || tolerance < 0.0
-        {
+        if !price.is_finite() || !index.is_finite() || !tolerance.is_finite() || tolerance < 0.0 {
             return None;
         }
         let rect = HitRect::new(rect.left, rect.top, rect.right, rect.bottom)?;
@@ -1189,15 +1185,31 @@ impl CrosshairLineRenderHitTest {
     }
 }
 
+fn pane_id_at_pointer(ctx: &HitTestContext<'_>) -> Option<PaneId> {
+    let contains_pointer = |rect: Rect| {
+        ctx.screen_x >= rect.left
+            && ctx.screen_x <= rect.right
+            && ctx.screen_y >= rect.top
+            && ctx.screen_y < rect.bottom
+    };
+
+    for pane in &ctx.layout.additional_panes {
+        if contains_pointer(pane.rect) {
+            return Some(pane.pane_id);
+        }
+    }
+
+    let primary = ctx.layout.pane_rect(PaneId::PRIMARY)?;
+    contains_pointer(primary).then_some(PaneId::PRIMARY)
+}
+
 impl HitTestable for CrosshairLineRenderHitTest {
     fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
-        if self.axis == super::HitAxis::Price && self.pane_id != PaneId::PRIMARY {
-            return None;
-        }
+        let pane_id = pane_id_at_pointer(ctx)?;
         let pane_ctx = HitTestContext::new_for_pane(
             ctx.viewport,
             ctx.layout,
-            PaneId::PRIMARY,
+            pane_id,
             ctx.screen_x,
             ctx.screen_y,
             ctx.candle_count,
@@ -3599,6 +3611,19 @@ mod scene_crosshair_label_tests {
     }
 
     #[test]
+    fn time_label_candidate_is_skipped_when_crosshair_price_is_non_finite() {
+        let (layout, _) = setup();
+        let mut render = crosshair(&layout);
+        render.price = f64::NAN;
+        render.price_labels.clear();
+        let layer = RenderLayer {
+            crosshair: Some(render),
+            ..RenderLayer::default()
+        };
+        let candidates = SceneCrosshairLabelHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert!(candidates.is_empty());
+    }
+    #[test]
     fn crosshair_candidate_builder_rejects_invalid_tolerance_and_skips_invalid_badges() {
         let (layout, _) = setup();
         let mut render = crosshair(&layout);
@@ -3812,6 +3837,85 @@ mod scene_crosshair_line_tests {
         assert_eq!(secondary_horizontal_hit.data_point.price, 150.0);
     }
 
+    #[test]
+    fn legacy_hit_testing_routes_crosshair_lines_to_the_pointer_pane() {
+        let (layout, viewport, secondary_id) = setup(true);
+        let secondary_id = secondary_id.unwrap();
+        let secondary = layout.pane_rect(secondary_id).unwrap();
+
+        let primary_render = crosshair(&layout, PaneId::PRIMARY);
+        let primary_x = f64::from(primary_render.x);
+        let primary_layer = RenderLayer {
+            crosshair: Some(primary_render),
+            ..RenderLayer::default()
+        };
+        let primary_candidates =
+            SceneCrosshairLineHitTestCandidates::new(&primary_layer, 1.0).unwrap();
+        let secondary_pointer = HitTestContext::new(
+            &viewport,
+            &layout,
+            primary_x,
+            secondary.top + secondary.height() / 2.0,
+            100,
+        );
+        let vertical_hit = hit_test_objects(&primary_candidates.objects, &secondary_pointer)
+            .expect("vertical time line should be selectable in a secondary pane");
+        assert_eq!(
+            vertical_hit.hit.kind,
+            HitKind::Crosshair {
+                axis: super::super::HitAxis::Time,
+            },
+        );
+        assert_eq!(
+            hit_test_all(&primary_candidates.objects, &secondary_pointer).len(),
+            1,
+        );
+
+        let secondary_render = crosshair(&layout, secondary_id);
+        let secondary_x = f64::from(secondary_render.x);
+        let secondary_y = f64::from(secondary_render.y);
+        let secondary_layer = RenderLayer {
+            crosshair: Some(secondary_render),
+            ..RenderLayer::default()
+        };
+        let secondary_candidates =
+            SceneCrosshairLineHitTestCandidates::new(&secondary_layer, 1.0).unwrap();
+        let secondary_pointer =
+            HitTestContext::new(&viewport, &layout, secondary_x, secondary_y, 100);
+        let hits = hit_test_all(&secondary_candidates.objects, &secondary_pointer);
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|(_, hit)| {
+            hit.kind
+                == HitKind::Crosshair {
+                    axis: super::super::HitAxis::Time,
+                }
+        }));
+        assert!(hits.iter().any(|(_, hit)| {
+            hit.kind
+                == HitKind::Crosshair {
+                    axis: super::super::HitAxis::Price,
+                }
+        }));
+    }
+
+    #[test]
+    fn crosshair_time_label_rejects_non_finite_prices() {
+        let rect = Rect::new(10.0, 10.0, 30.0, 30.0);
+        for price in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(
+                CrosshairLabelRenderHitTest::new(
+                    rect,
+                    PaneId::PRIMARY,
+                    super::super::HitAxis::Time,
+                    "10:30".to_owned(),
+                    price,
+                    42.0,
+                    1.0,
+                )
+                .is_none()
+            );
+        }
+    }
     #[test]
     fn crosshair_line_candidates_reject_invalid_tolerance_and_geometry() {
         let (layout, _, _) = setup(false);
