@@ -60,7 +60,7 @@ impl TradingExample {
 
             candles: Vec::new(),
 
-            status: "Connecting to Binanceâ€¦".to_owned(),
+            status: "Connecting to Binance...".to_owned(),
         };
 
         app.restart_feed();
@@ -75,7 +75,7 @@ impl TradingExample {
 
         self.candles.clear();
 
-        self.status = format!("Loading {} Â· {}â€¦", self.symbol, self.interval);
+        self.status = format!("Loading {} | {}...", self.symbol, self.interval);
 
         self.feed_task = Some(self.runtime.spawn(run_market_feed(
             self.symbol.clone(),
@@ -91,7 +91,7 @@ impl TradingExample {
                     self.candles = candles;
 
                     self.status =
-                        format!("{} candles Â· waiting for live stream", self.candles.len());
+                        format!("{} candles | waiting for live stream", self.candles.len());
                 }
 
                 MarketEvent::Update(candle) => {
@@ -213,7 +213,7 @@ fn draw_chart(ui: &mut egui::Ui, candles: &[MarketCandle], interval: Interval) {
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "Waiting for Binance market dataâ€¦",
+            "Waiting for Binance market data...",
             FontId::proportional(14.0),
             Color32::GRAY,
         );
@@ -455,7 +455,7 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "Candela Â· egui trading chart",
+        "Candela - egui trading chart",
         options,
         Box::new(|_cc| Ok(Box::new(TradingExample::new()))),
     )

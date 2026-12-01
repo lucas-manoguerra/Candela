@@ -5,14 +5,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::{
     sync::mpsc::UnboundedSender,
-    time::{Duration, sleep},
+    time::{Duration, Instant, sleep},
 };
 use tokio_tungstenite::connect_async;
 
 const REST_BASE: &str = "https://data-api.binance.vision";
 const STREAM_BASE: &str = "wss://data-stream.binance.vision/ws";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Interval {
     OneMinute,
     ThreeMinutes,
@@ -102,7 +102,7 @@ impl MarketCandle {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum MarketEvent {
     Historical(Vec<MarketCandle>),
     Update(MarketCandle),
@@ -252,8 +252,28 @@ async fn fetch_historical(
     parse_rest_rows(value)
 }
 
+async fn send_history_snapshot(
+    client: &Client,
+    symbol: &str,
+    interval: Interval,
+    sender: &UnboundedSender<MarketEvent>,
+) -> Result<(), String> {
+    let candles = fetch_historical(client, symbol, interval).await?;
+    sender
+        .send(MarketEvent::Historical(candles))
+        .map_err(|_| "market feed receiver closed".to_owned())
+}
+
+fn retry_schedule(current_seconds: u64, connected_for: Duration) -> (u64, u64) {
+    if connected_for >= Duration::from_secs(30) {
+        (1, 1)
+    } else {
+        (current_seconds, (current_seconds * 2).min(30))
+    }
+}
+
 /// Loads 500 historical candles, then follows the public Binance kline stream.
-/// Reconnects with capped exponential backoff until the task is aborted or its receiver closes.
+/// Backfills recent history after reconnects and uses capped exponential backoff.
 pub async fn run_market_feed(
     symbol: String,
     interval: Interval,
@@ -277,16 +297,59 @@ pub async fn run_market_feed(
         interval.as_str()
     );
     let mut retry_seconds = 1_u64;
+    let mut backfill_on_reconnect = false;
     loop {
         if sender.is_closed() {
             return;
         }
+
+        let mut connected_for = Duration::ZERO;
         match connect_async(&stream_url).await {
             Ok((socket, _)) => {
-                retry_seconds = 1;
-                let _ = sender.send(MarketEvent::Status(format!("Live · {symbol} · {interval}")));
+                let _ = sender.send(MarketEvent::Status(format!("Live | {symbol} | {interval}")));
+                let mut last_backfill_attempt = Instant::now();
+                if backfill_on_reconnect {
+                    match send_history_snapshot(&client, &symbol, interval, &sender).await {
+                        Ok(()) => backfill_on_reconnect = false,
+                        Err(error) => {
+                            if sender.is_closed() {
+                                return;
+                            }
+                            let _ = sender.send(MarketEvent::Error(format!(
+                                "reconnect history refresh failed: {error}"
+                            )));
+                        }
+                    }
+                }
+
+                let stream_started_at = Instant::now();
                 let (_, mut stream) = socket.split();
-                while let Some(message) = stream.next().await {
+                loop {
+                    if sender.is_closed() {
+                        return;
+                    }
+                    if backfill_on_reconnect
+                        && last_backfill_attempt.elapsed() >= Duration::from_secs(10)
+                    {
+                        last_backfill_attempt = Instant::now();
+                        match send_history_snapshot(&client, &symbol, interval, &sender).await {
+                            Ok(()) => backfill_on_reconnect = false,
+                            Err(error) => {
+                                if sender.is_closed() {
+                                    return;
+                                }
+                                let _ = sender.send(MarketEvent::Error(format!(
+                                    "reconnect history refresh failed: {error}"
+                                )));
+                            }
+                        }
+                    }
+                    let message =
+                        match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
+                            Ok(Some(message)) => message,
+                            Ok(None) => break,
+                            Err(_) => continue,
+                        };
                     match message {
                         Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
                             match parse_stream_message(text.as_ref()) {
@@ -311,24 +374,50 @@ pub async fn run_market_feed(
                         _ => {}
                     }
                 }
+                connected_for = stream_started_at.elapsed();
+                backfill_on_reconnect = true;
             }
             Err(error) => {
+                backfill_on_reconnect = true;
                 let _ = sender.send(MarketEvent::Status(format!(
                     "WebSocket unavailable: {error}"
                 )));
             }
         }
+
+        if sender.is_closed() {
+            return;
+        }
+        let (delay_seconds, next_retry_seconds) = retry_schedule(retry_seconds, connected_for);
         let _ = sender.send(MarketEvent::Status(format!(
-            "Reconnecting in {retry_seconds}s…"
+            "Reconnecting in {delay_seconds}s..."
         )));
-        sleep(Duration::from_secs(retry_seconds)).await;
-        retry_seconds = (retry_seconds * 2).min(30);
+        for _ in 0..delay_seconds {
+            sleep(Duration::from_secs(1)).await;
+            if sender.is_closed() {
+                return;
+            }
+        }
+        retry_seconds = next_retry_seconds;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_lived_connections_keep_exponential_backoff() {
+        assert_eq!(retry_schedule(1, Duration::from_secs(2)), (1, 2));
+        assert_eq!(retry_schedule(2, Duration::from_secs(5)), (2, 4));
+        assert_eq!(retry_schedule(30, Duration::from_secs(1)), (30, 30));
+    }
+
+    #[test]
+    fn stable_connections_reset_backoff() {
+        assert_eq!(retry_schedule(30, Duration::from_secs(30)), (1, 1));
+        assert_eq!(retry_schedule(8, Duration::from_secs(45)), (1, 1));
+    }
 
     #[test]
     fn interval_codes_and_durations_are_stable() {
