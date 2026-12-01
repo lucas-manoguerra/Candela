@@ -14,7 +14,7 @@ This document records verified implementation boundaries. It is not a promise of
 - Calendar-aware, weight-prioritized time-axis tick selection with collision-aware spacing.
 - Time-axis ticks generated from the model-owned shared logical time scale, including timestamps absent from the primary series.
 - Renderer-neutral layout, including multi-axis gutter reservation and axis-column hit routing.
-- Interaction events, pane-scoped hit-test bounds and vertical coordinate mapping, generic pane-owned object selection, renderer-aligned candlestick body/wick, histogram-bar, and paired volume-bar hit testing with cross-series pane candidate composition, pane-aware visible price-axis hit resolution, and series-specific scale navigation.
+- Interaction events, pane-scoped hit-test bounds and vertical coordinate mapping, generic pane-owned object selection, renderer-aligned candlestick body/wick, histogram-bar, and paired volume-bar hit testing with automatic pane and volume-panel candidate composition, pane-aware visible price-axis hit resolution, and series-specific scale navigation.
 - Pane-captured primary drag pan and secondary drag zoom; secondary zoom preserves the shared horizontal time scale while changing only the captured pane default right vertical viewport.
 - Pane-local plot wheel zoom for non-axis events; horizontal time zoom remains chart-wide while the vertical component targets only the active pane.
 - Public per-series whitespace timestamps participate in the model-owned shared logical time scale and weighted time-axis tick selection without producing price geometry.

@@ -77,6 +77,23 @@ where
     })
 }
 
+/// Returns every matching volume-panel object, in front-to-back order.
+pub fn hit_test_all_volume_objects<T>(
+    objects: &[T],
+    ctx: &HitTestContext<'_>,
+) -> Vec<(usize, HitResult)>
+where
+    T: HitTestable,
+{
+    if !ctx.is_inside_volume_panel() {
+        return Vec::new();
+    }
+
+    collect_hits(objects.iter().enumerate().rev(), |object| {
+        object.hit_test(ctx)
+    })
+}
+
 /// Returns every candidate whose hit region intersects the pointer tolerance.
 pub fn hit_test_all<T>(objects: &[T], ctx: &HitTestContext<'_>) -> Vec<(usize, HitResult)>
 where
@@ -577,6 +594,76 @@ impl SceneHitTestCandidates {
     /// Returns every hit in the selected pane, ordered front-to-back by series z-order.
     pub fn hit_test_all(&self, ctx: &PaneHitTestContext<'_>) -> Vec<HitResult> {
         hit_test_all_in_pane(&self.objects, ctx)
+            .into_iter()
+            .map(|(_, hit)| hit)
+            .collect()
+    }
+}
+
+/// Volume-panel hit-test candidates composed from a renderer-neutral [`RenderLayer`].
+///
+/// Each volume bar is paired with the candle at the same vector position, matching
+/// `build_geometry`'s index check and 1-pixel fallback width. Queries are restricted to the
+/// dedicated volume panel and map the cursor through the configured maximum volume.
+pub struct SceneVolumeHitTestCandidates {
+    objects: Vec<VolumeRenderHitTest>,
+}
+
+impl SceneVolumeHitTestCandidates {
+    /// Builds paired-volume hit-test candidates from a render layer.
+    ///
+    /// Returns `None` when the maximum volume is not positive and finite, or when the tolerance
+    /// is negative or non-finite. Invalid or degenerate volume bars are ignored.
+    pub fn new(
+        layer: &RenderLayer,
+        series_id: crate::series::SeriesId,
+        max_volume: f64,
+        tolerance: f64,
+    ) -> Option<Self> {
+        if !max_volume.is_finite() || max_volume <= 0.0 || !tolerance.is_finite() || tolerance < 0.0
+        {
+            return None;
+        }
+
+        let series_id = HitSeriesId(series_id.value());
+        let mut objects = Vec::with_capacity(layer.volume_bars.len());
+        for (position, render) in layer.volume_bars.iter().enumerate() {
+            let candle_at_position = layer.candles.get(position).copied();
+            let Some(adapter) = VolumeRenderHitTest::new(
+                *render,
+                series_id,
+                candle_at_position,
+                max_volume,
+                tolerance,
+            ) else {
+                continue;
+            };
+            if adapter.bar_rect().is_some() {
+                objects.push(adapter);
+            }
+        }
+
+        Some(Self { objects })
+    }
+
+    /// Returns the number of valid rendered volume bars represented by these candidates.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Returns whether no valid volume bars were found.
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// Returns the nearest volume-bar hit, preferring the front-most bar on ties.
+    pub fn hit_test(&self, ctx: &HitTestContext<'_>) -> Option<HitResult> {
+        hit_test_volume_objects(&self.objects, ctx).map(|result| result.hit)
+    }
+
+    /// Returns every matching volume-bar hit in front-to-back render order.
+    pub fn hit_test_all(&self, ctx: &HitTestContext<'_>) -> Vec<HitResult> {
+        hit_test_all_volume_objects(&self.objects, ctx)
             .into_iter()
             .map(|(_, hit)| hit)
             .collect()
@@ -1270,6 +1357,169 @@ mod rendered_candle_tests {
 
         assert!((hit.data_point.price - 150.0).abs() < 1.0);
         assert_eq!(hit.data_point.index, 7.0);
+    }
+}
+
+#[cfg(test)]
+mod scene_volume_candidate_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::scene::ChartViewportSnapshot;
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn candle(index: usize, center_x: f32, body_width: f32) -> CandleRender {
+        CandleRender {
+            index,
+            center_x,
+            body_width,
+            open_y: 100.0,
+            high_y: 90.0,
+            low_y: 110.0,
+            close_y: 105.0,
+            wick_width: 1.0,
+            color: crate::rendering::RenderColor::GREEN,
+            volume: 100.0,
+        }
+    }
+
+    fn volume(index: usize, center_x: f32, base_y: f32, height: f32) -> VolumeBarRender {
+        VolumeBarRender {
+            index,
+            center_x,
+            height,
+            base_y,
+            color: crate::rendering::RenderColor::GREEN,
+        }
+    }
+
+    fn setup() -> (ChartLayout, ChartViewportSnapshot) {
+        let layout = ChartLayout::compute(1_920.0, 1_080.0);
+        let viewport =
+            ChartViewportSnapshot::new(HorizontalViewport::new(), VerticalViewport::new());
+        (layout, viewport)
+    }
+
+    #[test]
+    fn scene_volume_candidates_use_positional_matching_and_renderer_fallback_width() {
+        let (layout, viewport) = setup();
+        let panel = layout.volume_panel;
+        let y = panel.top + panel.height() / 2.0;
+        let layer = RenderLayer {
+            candles: vec![candle(7, 500.0, 8.0), candle(8, 520.0, 12.0)],
+            volume_bars: vec![
+                volume(7, 500.0, panel.bottom as f32, (panel.height() / 2.0) as f32),
+                volume(9, 520.0, panel.bottom as f32, (panel.height() / 2.0) as f32),
+            ],
+            ..RenderLayer::default()
+        };
+        let candidates = SceneVolumeHitTestCandidates::new(
+            &layer,
+            crate::series::SeriesId::new(77),
+            200.0,
+            0.25,
+        )
+        .unwrap();
+        assert_eq!(candidates.len(), 2);
+
+        let matched = HitTestContext::new(&viewport, &layout, 503.5, y, 100);
+        assert_eq!(
+            candidates.hit_test(&matched).unwrap().kind,
+            HitKind::Series {
+                series_id: HitSeriesId(77)
+            }
+        );
+
+        // The second bar's position contains a candle, but its logical index differs, so the
+        // adapter must use the renderer's 1-pixel fallback rather than that candle's 12px width.
+        let outside_fallback = HitTestContext::new(&viewport, &layout, 524.0, y, 100);
+        assert!(candidates.hit_test(&outside_fallback).is_none());
+        let inside_fallback = HitTestContext::new(&viewport, &layout, 520.4, y, 100);
+        assert!(candidates.hit_test(&inside_fallback).is_some());
+    }
+
+    #[test]
+    fn scene_volume_candidates_map_values_clip_to_panel_and_return_front_to_back() {
+        let (layout, viewport) = setup();
+        let panel = layout.volume_panel;
+        let x = 500.0;
+        let y = panel.top + panel.height() / 2.0;
+        let bar = volume(
+            12,
+            x as f32,
+            panel.bottom as f32,
+            (panel.height() / 2.0) as f32,
+        );
+        let layer = RenderLayer {
+            volume_bars: vec![bar, bar],
+            ..RenderLayer::default()
+        };
+        let candidates =
+            SceneVolumeHitTestCandidates::new(&layer, crate::series::SeriesId::new(77), 200.0, 1.0)
+                .unwrap();
+        let ctx = HitTestContext::new(&viewport, &layout, x, y, 100);
+        let hit = candidates.hit_test(&ctx).unwrap();
+        assert_eq!(hit.data_point.index, 12.0);
+        assert!((hit.data_point.price - 100.0).abs() < 0.001);
+        assert_eq!(
+            hit.kind,
+            HitKind::Series {
+                series_id: HitSeriesId(77)
+            }
+        );
+        assert_eq!(candidates.hit_test_all(&ctx).len(), 2);
+
+        let outside = HitTestContext::new(&viewport, &layout, x, panel.top - 0.5, 100);
+        assert!(candidates.hit_test(&outside).is_none());
+    }
+
+    #[test]
+    fn scene_volume_candidate_builder_rejects_invalid_inputs_and_skips_bad_bars() {
+        let (layout, _) = setup();
+        let layer = RenderLayer::default();
+        let id = crate::series::SeriesId::new(77);
+        assert!(SceneVolumeHitTestCandidates::new(&layer, id, 0.0, 1.0).is_none());
+        assert!(SceneVolumeHitTestCandidates::new(&layer, id, 100.0, f64::NAN).is_none());
+        assert!(SceneVolumeHitTestCandidates::new(&layer, id, 100.0, -1.0).is_none());
+        let bad = RenderLayer {
+            volume_bars: vec![
+                volume(1, 500.0, layout.volume_panel.bottom as f32, 0.0),
+                volume(2, f32::NAN, layout.volume_panel.bottom as f32, 10.0),
+                volume(3, 500.0, f32::INFINITY, 10.0),
+            ],
+            ..RenderLayer::default()
+        };
+        let candidates = SceneVolumeHitTestCandidates::new(&bad, id, 100.0, 1.0).unwrap();
+        assert!(candidates.is_empty());
+        assert!(
+            SceneVolumeHitTestCandidates::new(&layer, id, 100.0, 1.0)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn scene_volume_candidate_geometry_matches_build_geometry_for_pair_and_fallback() {
+        use crate::rendering::build_geometry;
+
+        let (layout, _) = setup();
+        let bar = volume(7, 500.0, layout.volume_panel.bottom as f32, 20.0);
+        let candle = candle(7, 500.0, 8.0);
+        let layer = RenderLayer {
+            candles: vec![candle],
+            volume_bars: vec![bar],
+            ..RenderLayer::default()
+        };
+        let candidates =
+            SceneVolumeHitTestCandidates::new(&layer, crate::series::SeriesId::new(77), 100.0, 1.0)
+                .unwrap();
+        let geometry = build_geometry(&layer.candles, &layer.volume_bars);
+        let adapter = &candidates.objects[0];
+        let rect = adapter.bar_rect().unwrap();
+        assert_eq!(rect.left, f64::from(geometry.vertices[12].position[0]));
+        assert_eq!(rect.top, f64::from(geometry.vertices[12].position[1]));
+        assert_eq!(rect.right, f64::from(geometry.vertices[14].position[0]));
+        assert_eq!(rect.bottom, f64::from(geometry.vertices[14].position[1]));
     }
 }
 
