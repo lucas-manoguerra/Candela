@@ -16,6 +16,7 @@ This document records verified implementation boundaries. It is not a promise of
 - Renderer-neutral layout, including multi-axis gutter reservation and axis-column hit routing.
 - Interaction events, hit testing, and series-specific scale navigation.
 - Pane-captured primary drag pan and secondary drag zoom; secondary zoom preserves the shared horizontal time scale while changing only the captured pane default right vertical viewport.
+- Pane-local plot wheel zoom for non-axis events; horizontal time zoom remains chart-wide while the vertical component targets only the active pane.
 - Public per-series whitespace timestamps participate in the model-owned shared logical time scale and weighted time-axis tick selection without producing price geometry.
 - Renderer-neutral scene, series layers, overlay layers, and geometry contracts.
 - Independent candlestick render bundles for every registered candlestick series, keyed by series identity and assigned default or overlay scale.
@@ -32,7 +33,7 @@ The complete upstream v5.3.0 surface remains larger than the current implementat
 - Remaining upstream volume-scale configuration and presentation details beyond the current paired volume-panel and independent histogram-pane composition.
 - Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
 - Full time-scale parity: renderer-measured label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
-- Remaining pane interaction lifecycle: pane-local wheel zoom without an explicit series-axis target, axis auto-fit policy, pane-aware hit testing, and renderer line-extent integration. Primary drag pan, secondary drag zoom, series-targeted axis gestures, and pane-specific price-axis/grid/crosshair composition are implemented.
+- Remaining pane interaction lifecycle: axis auto-fit policy, pane-aware hit testing, and renderer line-extent integration. Primary drag pan, secondary drag zoom, pane-local plot wheel zoom, series-targeted axis gestures, and pane-specific price-axis/grid/crosshair composition are implemented.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
 - Remaining upstream series types, series options, markers, price lines, and other chart primitives.
