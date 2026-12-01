@@ -1189,6 +1189,18 @@ impl<'a> ChartScene<'a> {
                 let ChartSeriesRef::Histogram(histogram) = series else {
                     return None;
                 };
+                let is_paired_volume = histogram.id() == histogram_id
+                    && histogram.points().len() == candlestick_points.len()
+                    && histogram
+                        .points()
+                        .iter()
+                        .zip(candlestick_points)
+                        .all(|(volume, candle)| volume.timestamp_ms() == candle.timestamp_ms());
+                if is_paired_volume {
+                    // The designated paired histogram is rendered in the volume panel below.
+                    // Keep independent histogram series in their assigned price panes only.
+                    return None;
+                }
                 let logical_indices = histogram
                     .points()
                     .iter()
@@ -2427,6 +2439,11 @@ impl ChartScene<'_> {
 
         let (candles, volume_bars) = if !self.candlestick_points.is_empty()
             && self.histogram_points.len() == self.candlestick_points.len()
+            && self
+                .histogram_points
+                .iter()
+                .zip(self.candlestick_points)
+                .all(|(volume, candle)| volume.timestamp_ms() == candle.timestamp_ms())
             && !visible.is_empty()
             && self.price_range.is_finite()
             && self.price_range > 0.0
@@ -2888,18 +2905,25 @@ mod model_scene_tests {
         .unwrap();
         let layout = ChartLayout::compute_with_price_axis_counts(800.0, 500.0, 0, 2);
         let layer = scene.build_series_layer(&layout);
-        assert_eq!(layer.histogram_series.len(), 2);
-        let paired_layer = layer
-            .histogram_series
-            .iter()
-            .find(|item| item.series_id == paired_histogram_id)
-            .unwrap();
+        assert_eq!(layer.histogram_series.len(), 1);
+        assert!(
+            layer
+                .histogram_series
+                .iter()
+                .all(|item| item.series_id != paired_histogram_id)
+        );
+        assert_eq!(layer.volume_bars.len(), 3);
+        assert!(layer.volume_bars.iter().all(|bar| {
+            bar.base_y >= layout.volume_panel.top as f32
+                && bar.base_y <= layout.volume_panel.bottom as f32
+                && bar.height.is_finite()
+                && bar.height >= 0.0
+        }));
         let overlay_layer = layer
             .histogram_series
             .iter()
             .find(|item| item.series_id == overlay_histogram_id)
             .unwrap();
-        assert_eq!(paired_layer.price_scale_id, None);
         assert_eq!(overlay_layer.price_scale_id, Some(overlay_scale_id));
         assert_eq!(
             overlay_layer
@@ -2915,7 +2939,6 @@ mod model_scene_tests {
                 .iter()
                 .all(|bar| bar.top_y.is_finite() && bar.bottom_y.is_finite())
         );
-        assert_ne!(overlay_layer.bars[0].top_y, paired_layer.bars[0].top_y);
         assert_eq!(overlay_layer.z_order, 2);
         assert!(overlay_layer.bars[0].bottom_y > overlay_layer.bars[0].top_y);
         let expected_baseline_y = model
@@ -2924,6 +2947,49 @@ mod model_scene_tests {
             .value_to_coordinate(1_000.0, layout.plot.top, layout.plot.bottom)
             .unwrap() as f32;
         assert!((overlay_layer.bars[0].bottom_y - expected_baseline_y).abs() < 0.01);
+    }
+
+    #[test]
+    fn unpaired_histogram_with_matching_length_stays_in_its_price_pane() {
+        let candle_id = SeriesId::new(8_021);
+        let histogram_id = SeriesId::new(8_022);
+        let times = [
+            TimePoint::new(0, 60_000, 60_000).unwrap(),
+            TimePoint::new(60_000, 120_000, 60_000).unwrap(),
+            TimePoint::new(120_000, 180_000, 60_000).unwrap(),
+        ];
+        let mut candles = CandlestickSeries::new(candle_id);
+        candles
+            .replace_all([
+                CandlestickPoint::new(times[0], 9.0, 11.0, 8.0, 10.0).unwrap(),
+                CandlestickPoint::new(times[1], 10.0, 12.0, 9.0, 11.0).unwrap(),
+            ])
+            .unwrap();
+        let mut histogram = HistogramSeries::new(histogram_id);
+        histogram
+            .replace_all([
+                HistogramPoint::new(times[1], 20.0).unwrap(),
+                HistogramPoint::new(times[2], 30.0).unwrap(),
+            ])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(candles).unwrap();
+        model.add_histogram_series(histogram).unwrap();
+
+        let scene =
+            ChartScene::from_model(&model, candle_id, histogram_id, ChartSceneConfig::default())
+                .unwrap();
+        let layout = ChartLayout::compute(800.0, 500.0);
+        let layer = scene.build_series_layer(&layout);
+
+        assert!(layer.volume_bars.is_empty());
+        let histogram_layer = layer
+            .histogram_series
+            .iter()
+            .find(|layer| layer.series_id == histogram_id)
+            .unwrap();
+        assert_eq!(histogram_layer.bars.len(), 2);
+        assert_eq!(histogram_layer.pane_id, crate::pane::PaneId::PRIMARY);
     }
 
     #[test]
