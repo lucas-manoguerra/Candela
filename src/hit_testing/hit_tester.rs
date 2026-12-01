@@ -847,6 +847,262 @@ impl ScenePriceAxisMarkerHitTestCandidates {
         .collect()
     }
 }
+/// Hit-test adapter for one rendered crosshair axis badge.
+#[derive(Debug, Clone)]
+pub struct CrosshairLabelRenderHitTest {
+    rect: HitRect,
+    pane_id: PaneId,
+    axis: super::HitAxis,
+    label: String,
+    price: f64,
+    index: f64,
+    tolerance: f64,
+}
+
+impl CrosshairLabelRenderHitTest {
+    /// Creates a hit tester from a rendered crosshair badge rectangle.
+    ///
+    /// Returns None for invalid geometry, non-finite data coordinates, or invalid tolerance.
+    pub fn new(
+        rect: Rect,
+        pane_id: PaneId,
+        axis: super::HitAxis,
+        label: String,
+        price: f64,
+        index: f64,
+        tolerance: f64,
+    ) -> Option<Self> {
+        if !price.is_finite() || !index.is_finite() || !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        let rect = HitRect::new(rect.left, rect.top, rect.right, rect.bottom)?;
+        Some(Self {
+            rect,
+            pane_id,
+            axis,
+            label,
+            price,
+            index,
+            tolerance,
+        })
+    }
+
+    /// Returns the pane that owns this crosshair badge.
+    pub fn pane_id(&self) -> PaneId {
+        self.pane_id
+    }
+
+    /// Returns the axis represented by this badge.
+    pub fn axis(&self) -> super::HitAxis {
+        self.axis
+    }
+
+    /// Returns the formatted label displayed by this badge.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Returns the pointer tolerance in screen pixels.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    fn clipped_rect(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitRect> {
+        let legacy = ctx.hit_test_context();
+        let pane = legacy.layout.pane_rect(self.pane_id)?;
+        match self.axis {
+            super::HitAxis::Price => {
+                let axis_rects = legacy
+                    .layout
+                    .left_price_axes
+                    .iter()
+                    .chain(legacy.layout.right_price_axes.iter());
+                axis_rects
+                    .filter_map(|rect| {
+                        let clipped = Rect::new(
+                            rect.left,
+                            rect.top.max(pane.top),
+                            rect.right,
+                            rect.bottom.min(pane.bottom),
+                        );
+                        if clipped.is_valid() {
+                            Some(clipped)
+                        } else {
+                            None
+                        }
+                    })
+                    .find_map(|rect| self.rect.intersection(rect))
+            }
+            super::HitAxis::Time => self.rect.intersection(legacy.layout.time_axis),
+        }
+    }
+
+    fn hit_test_in_pane_context(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        if ctx.pane_id() != self.pane_id {
+            return None;
+        }
+        let legacy = ctx.hit_test_context();
+        if !legacy.screen_x.is_finite() || !legacy.screen_y.is_finite() {
+            return None;
+        }
+        let rect = self.clipped_rect(ctx)?;
+        let (distance, screen_point) = rect.distance_to(legacy.screen_x, legacy.screen_y);
+        if distance > self.tolerance {
+            return None;
+        }
+        Some(HitResult {
+            kind: HitKind::AxisLabel {
+                axis: self.axis,
+                label: self.label.clone(),
+            },
+            screen_point,
+            data_point: DataPoint {
+                index: self.index,
+                price: self.price,
+            },
+            distance,
+        })
+    }
+}
+
+impl HitTestable for CrosshairLabelRenderHitTest {
+    fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        if self.pane_id != PaneId::PRIMARY {
+            return None;
+        }
+        let pane_ctx = HitTestContext::new_for_pane(
+            ctx.viewport,
+            ctx.layout,
+            self.pane_id,
+            ctx.screen_x,
+            ctx.screen_y,
+            ctx.candle_count,
+        )?;
+        self.hit_test_in_pane_context(&pane_ctx)
+    }
+
+    fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        self.hit_test_in_pane_context(ctx)
+    }
+}
+
+/// Hit-test candidates for rendered crosshair price and time-axis badges.
+pub struct SceneCrosshairLabelHitTestCandidates {
+    objects: Vec<CrosshairLabelRenderHitTest>,
+}
+
+impl SceneCrosshairLabelHitTestCandidates {
+    fn marker_rect(left: f32, top: f32, right: f32, bottom: f32) -> Rect {
+        Rect::new(
+            f64::from(left),
+            f64::from(top),
+            f64::from(right),
+            f64::from(bottom),
+        )
+    }
+
+    /// Builds crosshair badge candidates from a renderer-neutral render layer.
+    ///
+    /// Per-scale price badges are preferred; the primary price badge is used as a legacy
+    /// fallback when no per-scale labels are available. The time badge is included when labeled.
+    pub fn new(layer: &RenderLayer, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        let mut objects = Vec::new();
+        let Some(crosshair) = layer.crosshair.as_ref() else {
+            return Some(Self { objects });
+        };
+
+        if !crosshair.time_label.is_empty()
+            && let Some(adapter) = CrosshairLabelRenderHitTest::new(
+                Self::marker_rect(
+                    crosshair.time_marker_left,
+                    crosshair.time_marker_top,
+                    crosshair.time_marker_right,
+                    crosshair.time_marker_bottom,
+                ),
+                crosshair.pane_id,
+                super::HitAxis::Time,
+                crosshair.time_label.clone(),
+                crosshair.price,
+                crosshair.index as f64,
+                tolerance,
+            )
+        {
+            objects.push(adapter);
+        }
+
+        if crosshair.price_labels.is_empty() {
+            if !crosshair.price_label.is_empty()
+                && let Some(adapter) = CrosshairLabelRenderHitTest::new(
+                    Self::marker_rect(
+                        crosshair.price_marker_left,
+                        crosshair.price_marker_top,
+                        crosshair.price_marker_right,
+                        crosshair.price_marker_bottom,
+                    ),
+                    crosshair.pane_id,
+                    super::HitAxis::Price,
+                    crosshair.price_label.clone(),
+                    crosshair.price,
+                    crosshair.index as f64,
+                    tolerance,
+                )
+            {
+                objects.push(adapter);
+            }
+        } else {
+            for label in &crosshair.price_labels {
+                if let Some(adapter) = CrosshairLabelRenderHitTest::new(
+                    Self::marker_rect(
+                        label.marker_left,
+                        label.marker_top,
+                        label.marker_right,
+                        label.marker_bottom,
+                    ),
+                    crosshair.pane_id,
+                    super::HitAxis::Price,
+                    label.label.clone(),
+                    label.price,
+                    crosshair.index as f64,
+                    tolerance,
+                ) {
+                    objects.push(adapter);
+                }
+            }
+        }
+        Some(Self { objects })
+    }
+
+    /// Returns the number of valid crosshair badges represented by these candidates.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Returns whether no valid crosshair badges were found.
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// Returns the nearest crosshair badge hit in the selected pane.
+    pub fn hit_test(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        select_best_hit(self.objects.iter().enumerate().rev(), |object| {
+            object.hit_test_in_pane_context(ctx)
+        })
+        .map(|result| result.hit)
+    }
+
+    /// Returns all matching crosshair badge hits in front-to-back order.
+    pub fn hit_test_all(&self, ctx: &PaneHitTestContext<'_>) -> Vec<HitResult> {
+        collect_hits(self.objects.iter().enumerate().rev(), |object| {
+            object.hit_test_in_pane_context(ctx)
+        })
+        .into_iter()
+        .map(|(_, hit)| hit)
+        .collect()
+    }
+}
 enum SceneSeriesLayerRef<'a> {
     Candlestick(&'a SeriesRenderLayer),
     Histogram(&'a HistogramRenderLayer),
@@ -2888,5 +3144,282 @@ mod scene_price_axis_marker_tests {
         )
         .unwrap();
         assert_eq!(candidates.hit_test(&ctx).unwrap().data_point.price, 88.0);
+    }
+}
+
+#[cfg(test)]
+mod scene_crosshair_label_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::pane::PaneCollection;
+    use crate::scene::{ChartViewportSnapshot, CrosshairPriceLabel, CrosshairRender};
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn setup() -> (ChartLayout, ChartViewportSnapshot) {
+        let panes = PaneCollection::new();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            1_920.0,
+            1_080.0,
+            1,
+            1,
+            panes.panes(),
+        );
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        (
+            layout,
+            ChartViewportSnapshot::new(HorizontalViewport::new(), vertical),
+        )
+    }
+
+    fn crosshair(layout: &ChartLayout) -> CrosshairRender {
+        let pane = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let right = layout.right_price_axes[0];
+        let left = layout.left_price_axes.first().copied().unwrap_or(right);
+        let y = pane.top + pane.height() / 2.0;
+        let time_x = (layout.time_axis.left + layout.time_axis.right) / 2.0;
+        CrosshairRender {
+            pane_id: PaneId::PRIMARY,
+            x: layout.plot.left as f32 + layout.plot.width() as f32 * 0.4,
+            y: y as f32,
+            plot_left: layout.plot.left as f32,
+            plot_right: layout.plot.right as f32,
+            plot_top: layout.plot.top as f32,
+            plot_bottom: layout.plot.bottom as f32,
+            vertical_line_top: layout.plot.top as f32,
+            vertical_line_bottom: layout.plot.bottom as f32,
+            horizontal_line_left: pane.left as f32,
+            horizontal_line_right: pane.right as f32,
+            price_marker_left: (right.left + 1.0) as f32,
+            price_marker_right: (right.right - 1.0) as f32,
+            price_marker_top: (y - 9.0) as f32,
+            price_marker_bottom: (y + 9.0) as f32,
+            time_marker_left: (time_x - 55.0) as f32,
+            time_marker_right: (time_x + 55.0) as f32,
+            time_marker_top: (layout.time_axis.top + 3.0) as f32,
+            time_marker_bottom: (layout.time_axis.bottom - 3.0) as f32,
+            price: 123.0,
+            index: 42,
+            price_label: "123.00".to_owned(),
+            price_labels: vec![
+                CrosshairPriceLabel {
+                    series_id: crate::series::SeriesId::new(1),
+                    scale_id: None,
+                    price: 101.0,
+                    label: "101.00".to_owned(),
+                    marker_left: (left.left + 1.0) as f32,
+                    marker_right: (left.right - 1.0) as f32,
+                    marker_top: (y - 9.0) as f32,
+                    marker_bottom: (y + 9.0) as f32,
+                    color: crate::rendering::RenderColor::GREEN,
+                },
+                CrosshairPriceLabel {
+                    series_id: crate::series::SeriesId::new(2),
+                    scale_id: None,
+                    price: 202.0,
+                    label: "202.00".to_owned(),
+                    marker_left: (right.left + 1.0) as f32,
+                    marker_right: (right.right - 1.0) as f32,
+                    marker_top: (y - 9.0) as f32,
+                    marker_bottom: (y + 9.0) as f32,
+                    color: crate::rendering::RenderColor::GREEN,
+                },
+            ],
+            time_label: "10:30".to_owned(),
+            color: crate::rendering::RenderColor::GREEN,
+            line_width: 1.0,
+            marker_corner_radius: 2,
+            label_font_size: 11.0,
+            label_color: crate::rendering::RenderColor::rgba(255, 255, 255, 255),
+        }
+    }
+
+    #[test]
+    fn crosshair_price_and_time_badges_use_rendered_rectangles_and_semantics() {
+        let (layout, viewport) = setup();
+        let pane = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let right = layout.right_price_axes[0];
+        let left = layout.left_price_axes.first().copied().unwrap_or(right);
+        let time = layout.time_axis;
+        let render = crosshair(&layout);
+        let y = pane.top + pane.height() / 2.0;
+        let layer = RenderLayer {
+            crosshair: Some(render),
+            ..RenderLayer::default()
+        };
+        let candidates = SceneCrosshairLabelHitTestCandidates::new(&layer, 0.0).unwrap();
+        assert_eq!(candidates.len(), 3);
+
+        let left_ctx = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            (left.left + left.right) / 2.0,
+            y,
+            100,
+        )
+        .unwrap();
+        let left_hit = candidates.hit_test(&left_ctx).unwrap();
+        assert_eq!(
+            left_hit.kind,
+            HitKind::AxisLabel {
+                axis: super::super::HitAxis::Price,
+                label: "101.00".to_owned(),
+            }
+        );
+        assert_eq!(left_hit.data_point.price, 101.0);
+        assert_eq!(left_hit.data_point.index, 42.0);
+
+        let right_ctx = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            (right.left + right.right) / 2.0,
+            y,
+            100,
+        )
+        .unwrap();
+        let right_hit = candidates.hit_test(&right_ctx).unwrap();
+        assert_eq!(
+            right_hit.kind,
+            HitKind::AxisLabel {
+                axis: super::super::HitAxis::Price,
+                label: "202.00".to_owned(),
+            }
+        );
+        assert_eq!(right_hit.data_point.price, 202.0);
+
+        let time_ctx = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            (time.left + time.right) / 2.0,
+            (time.top + time.bottom) / 2.0,
+            100,
+        )
+        .unwrap();
+        let time_hit = candidates.hit_test(&time_ctx).unwrap();
+        assert_eq!(
+            time_hit.kind,
+            HitKind::AxisLabel {
+                axis: super::super::HitAxis::Time,
+                label: "10:30".to_owned(),
+            }
+        );
+        assert_eq!(time_hit.data_point.price, 123.0);
+        assert_eq!(candidates.hit_test_all(&time_ctx).len(), 1);
+        assert_eq!(time_hit.distance, 0.0);
+        let outside_tolerance = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            (left.left + left.right) / 2.0,
+            y + 12.0,
+            100,
+        )
+        .unwrap();
+        assert!(candidates.hit_test(&outside_tolerance).is_none());
+    }
+
+    #[test]
+    fn crosshair_price_badge_uses_legacy_primary_marker_when_per_scale_labels_are_empty() {
+        let (layout, viewport) = setup();
+        let pane = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let right = layout.right_price_axes[0];
+        let mut render = crosshair(&layout);
+        render.price_labels.clear();
+        let layer = RenderLayer {
+            crosshair: Some(render),
+            ..RenderLayer::default()
+        };
+        let candidates = SceneCrosshairLabelHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert_eq!(candidates.len(), 2);
+        let ctx = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            (right.left + right.right) / 2.0,
+            pane.top + pane.height() / 2.0,
+            100,
+        )
+        .unwrap();
+        let hit = candidates.hit_test(&ctx).unwrap();
+        assert_eq!(
+            hit.kind,
+            HitKind::AxisLabel {
+                axis: super::super::HitAxis::Price,
+                label: "123.00".to_owned(),
+            }
+        );
+        assert_eq!(hit.data_point.price, 123.0);
+    }
+
+    #[test]
+    fn crosshair_badges_are_scoped_to_the_active_pane() {
+        let secondary_id = PaneId::new(89);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(secondary_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            1_920.0,
+            1_080.0,
+            0,
+            1,
+            panes.panes(),
+        );
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), vertical);
+        let secondary = layout.pane_rect(secondary_id).unwrap();
+        let right = layout.right_price_axes[0];
+        let mut render = crosshair(&layout);
+        render.pane_id = secondary_id;
+        render.y = (secondary.top + secondary.height() / 2.0) as f32;
+        for label in &mut render.price_labels {
+            label.marker_top = render.y - 9.0;
+            label.marker_bottom = render.y + 9.0;
+        }
+        render.price_labels.truncate(1);
+        let layer = RenderLayer {
+            crosshair: Some(render),
+            ..RenderLayer::default()
+        };
+        let candidates = SceneCrosshairLabelHitTestCandidates::new(&layer, 1.0).unwrap();
+        let x = (right.left + right.right) / 2.0;
+        let y = secondary.top + secondary.height() / 2.0;
+        let primary_ctx =
+            HitTestContext::new_for_pane(&viewport, &layout, PaneId::PRIMARY, x, y, 100).unwrap();
+        assert!(candidates.hit_test(&primary_ctx).is_none());
+        let secondary_ctx =
+            HitTestContext::new_for_pane(&viewport, &layout, secondary_id, x, y, 100).unwrap();
+        assert_eq!(
+            candidates
+                .hit_test(&secondary_ctx)
+                .unwrap()
+                .data_point
+                .price,
+            101.0
+        );
+    }
+
+    #[test]
+    fn crosshair_candidate_builder_rejects_invalid_tolerance_and_skips_invalid_badges() {
+        let (layout, _) = setup();
+        let mut render = crosshair(&layout);
+        render.time_marker_right = f32::NAN;
+        render.price_labels[0].marker_bottom = render.price_labels[0].marker_top;
+        let layer = RenderLayer {
+            crosshair: Some(render),
+            ..RenderLayer::default()
+        };
+        let candidates = SceneCrosshairLabelHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert!(SceneCrosshairLabelHitTestCandidates::new(&layer, f64::NAN).is_none());
+        assert!(SceneCrosshairLabelHitTestCandidates::new(&layer, -1.0).is_none());
+        assert!(
+            SceneCrosshairLabelHitTestCandidates::new(&RenderLayer::default(), 1.0)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
