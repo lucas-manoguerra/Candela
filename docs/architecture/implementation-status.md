@@ -15,9 +15,12 @@ This document records verified implementation boundaries. It is not a promise of
 - Time-axis ticks generated from the model-owned shared logical time scale, including timestamps absent from the primary series.
 - Renderer-neutral layout, including multi-axis gutter reservation and axis-column hit routing.
 - Interaction events, hit testing, and series-specific scale navigation.
+- Pane-captured primary drag pan and secondary drag zoom; secondary zoom preserves the shared horizontal time scale while changing only the captured pane default right vertical viewport.
+- Public per-series whitespace timestamps participate in the model-owned shared logical time scale and weighted time-axis tick selection without producing price geometry.
 - Renderer-neutral scene, series layers, overlay layers, and geometry contracts.
 - Independent candlestick render bundles for every registered candlestick series, keyed by series identity and assigned default or overlay scale.
-- Independent histogram render bundles for every registered histogram series, with per-series scale transforms, shared logical time indices, configurable finite baselines, baseline-aware geometry and autoscale inclusion, and stable drawing order.
+- Independent histogram render bundles for every registered histogram series, with per-series scale transforms, shared logical time indices, configurable finite baselines, baseline-aware geometry and autoscale inclusion, stable drawing order, and explicit pane assignment.
+- Paired volume histograms render only in the volume panel when timestamps align exactly; independent or sparse histograms remain in their assigned panes without duplicate rendering.
 - Per-series candlestick transforms use their assigned vertical viewport and shared logical time indices, preserving sparse-series gaps and model drawing order; linear, logarithmic, percentage, and inverted transforms are covered by scene-level regression tests.
 - Independent label, tick, and current-price render bundles for every visible left/right price-axis column.
 - ICU4X locale-aware date/time formatting and runtime time, price, percentage, and batch formatter callbacks.
@@ -26,10 +29,10 @@ This document records verified implementation boundaries. It is not a promise of
 
 The complete upstream v5.3.0 surface remains larger than the current implementation. The next major areas are:
 
-- Complete histogram panel semantics, including dedicated volume-panel assignment, autoscale behavior, and renderer integration for independent histogram layers.
+- Remaining upstream volume-scale configuration and presentation details beyond the current paired volume-panel and independent histogram-pane composition.
 - Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
 - Full time-scale parity: renderer-measured label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
-- Complete pane interaction lifecycle and renderer line-extent integration; series geometry, price-axis targets/labels/current-price markers, pane-bounded price grid lines, and crosshair price/labels now resolve against pane identity, weighted rectangles, and pane-owned vertical viewports.
+- Remaining pane interaction lifecycle: pane-local wheel zoom without an explicit series-axis target, axis auto-fit policy, pane-aware hit testing, and renderer line-extent integration. Primary drag pan, secondary drag zoom, series-targeted axis gestures, and pane-specific price-axis/grid/crosshair composition are implemented.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
 - Remaining upstream series types, series options, markers, price lines, and other chart primitives.
