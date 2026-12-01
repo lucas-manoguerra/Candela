@@ -304,15 +304,7 @@ fn install_drag(
             y,
             modifiers: Modifiers::default(),
         });
-        let candle_count = state.candles.len();
-        let _ = state.interaction.on_event_in_pane_with_geometry(
-            &mut state.model,
-            candle_count,
-            &event,
-            PaneId::PRIMARY,
-            layout.plot.top,
-            layout.plot.height(),
-        );
+        dispatch_interaction(&mut state, &event, layout.plot.top, layout.plot.height());
     });
     let update_chart = chart.clone();
     let update_area = area.clone();
@@ -333,15 +325,7 @@ fn install_drag(
             x: x - layout.plot.left,
             y,
         });
-        let candle_count = state.candles.len();
-        let _ = state.interaction.on_event_in_pane_with_geometry(
-            &mut state.model,
-            candle_count,
-            &event,
-            PaneId::PRIMARY,
-            layout.plot.top,
-            layout.plot.height(),
-        );
+        dispatch_interaction(&mut state, &event, layout.plot.top, layout.plot.height());
         update_area.queue_draw();
     });
     let end_chart = chart;
@@ -349,15 +333,7 @@ fn install_drag(
     gesture.connect_drag_end(move |_gesture, _dx, _dy| {
         let mut state = end_chart.borrow_mut();
         let event = InteractionEvent::PointerUp(PointerUpEvent { button });
-        let candle_count = state.candles.len();
-        let _ = state.interaction.on_event_in_pane_with_geometry(
-            &mut state.model,
-            candle_count,
-            &event,
-            PaneId::PRIMARY,
-            0.0,
-            1.0,
-        );
+        dispatch_interaction(&mut state, &event, 0.0, 1.0);
         end_area.queue_draw();
     });
     area.add_controller(gesture);
@@ -393,19 +369,33 @@ fn install_scroll(area: &DrawingArea, chart: Rc<RefCell<ChartState>>) {
             y,
             modifiers: Modifiers::default(),
         });
-        let candle_count = state.candles.len();
-        let _ = state.interaction.on_event_in_pane_with_geometry(
-            &mut state.model,
-            candle_count,
-            &event,
-            PaneId::PRIMARY,
-            layout.plot.top,
-            layout.plot.height(),
-        );
+        dispatch_interaction(&mut state, &event, layout.plot.top, layout.plot.height());
         scroll_area.queue_draw();
         glib::Propagation::Stop
     });
     area.add_controller(scroll);
+}
+
+fn dispatch_interaction(
+    state: &mut ChartState,
+    event: &InteractionEvent,
+    pane_top: f64,
+    pane_height: f64,
+) {
+    let ChartState {
+        model,
+        interaction,
+        candles,
+        ..
+    } = state;
+    let _ = interaction.on_event_in_pane_with_geometry(
+        model,
+        candles.len(),
+        event,
+        PaneId::PRIMARY,
+        pane_top,
+        pane_height,
+    );
 }
 
 fn inside_plot(layout: &ChartLayout, x: f64, y: f64) -> bool {
@@ -554,17 +544,31 @@ fn paint_layer(
         draw_text(
             context,
             &label.text,
-            label.x,
-            label.y,
+            f64::from(label.x),
+            f64::from(label.y),
             label.color,
             if label.right_aligned { 2 } else { 1 },
         );
     }
     for label in &overlay.volume_axis_labels {
-        draw_text(context, &label.text, label.x, label.y, label.color, 1);
+        draw_text(
+            context,
+            &label.text,
+            f64::from(label.x),
+            f64::from(label.y),
+            label.color,
+            1,
+        );
     }
     for label in &overlay.time_axis_labels {
-        draw_text(context, &label.text, label.x, label.y, label.color, 0);
+        draw_text(
+            context,
+            &label.text,
+            f64::from(label.x),
+            f64::from(label.y),
+            label.color,
+            0,
+        );
     }
     if let Some(marker) = &overlay.current_price_marker {
         stroke_line(
