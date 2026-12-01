@@ -55,6 +55,91 @@ pub struct SeriesRenderContext {
     pub style: SeriesRenderStyle,
 }
 
+/// Builds candlestick geometry using indices from the chart-wide logical time scale.
+pub fn build_candlestick_render_data_at_indices(
+    candlesticks: &[CandlestickPoint],
+    logical_indices: &[usize],
+    context: SeriesRenderContext,
+) -> Vec<CandleRender> {
+    if candlesticks.is_empty()
+        || candlesticks.len() != logical_indices.len()
+        || context.visible_range.is_empty()
+        || !context.first_center_x.is_finite()
+        || !context.bar_spacing.is_finite()
+        || context.bar_spacing <= 0.0
+        || !context.plot_top.is_finite()
+        || !context.plot_height.is_finite()
+        || context.plot_height <= 0.0
+        || !context.price_range.is_finite()
+        || context.price_range <= 0.0
+        || !context.center_scale_value.is_finite()
+        || !context.zoom_y.is_finite()
+        || context.zoom_y <= 0.0
+        || !context.offset_y.is_finite()
+    {
+        return Vec::new();
+    }
+
+    let style = context.style;
+    if !style.candle_width_ratio.is_finite()
+        || style.candle_width_ratio <= 0.0
+        || !style.min_candle_width.is_finite()
+        || !style.max_candle_width.is_finite()
+        || style.min_candle_width <= 0.0
+        || style.max_candle_width < style.min_candle_width
+        || !style.wick_width.is_finite()
+        || style.wick_width <= 0.0
+    {
+        return Vec::new();
+    }
+
+    let candle_width = (context.bar_spacing * style.candle_width_ratio)
+        .clamp(style.min_candle_width, style.max_candle_width) as f32;
+    let pixels_per_unit = context.plot_height / context.price_range * context.zoom_y;
+    let direction = if context.inverted { -1.0 } else { 1.0 };
+    let mut renders = Vec::with_capacity(candlesticks.len());
+
+    for (point, logical_index) in candlesticks.iter().zip(logical_indices.iter().copied()) {
+        if logical_index < context.visible_range.first || logical_index > context.visible_range.last
+        {
+            continue;
+        }
+        let price_to_y = |price: f64| -> f32 {
+            let Some(value) = context
+                .price_scale_type
+                .to_scale_value(price, context.percentage_base)
+            else {
+                return f32::NAN;
+            };
+            let relative =
+                value - context.center_scale_value - context.offset_y * context.price_range;
+            (context.plot_top + context.plot_height / 2.0 - relative * pixels_per_unit * direction)
+                as f32
+        };
+        let bullish = point.close() >= point.open();
+        renders.push(CandleRender {
+            index: logical_index,
+            open_y: price_to_y(point.open()),
+            high_y: price_to_y(point.high()),
+            low_y: price_to_y(point.low()),
+            close_y: price_to_y(point.close()),
+            center_x: (context.first_center_x
+                + (logical_index - context.visible_range.first) as f64 * context.bar_spacing)
+                as f32,
+            body_width: candle_width,
+            wick_width: style.wick_width,
+            color: if bullish {
+                style.bullish_color
+            } else {
+                style.bearish_color
+            },
+            volume: 0.0,
+        });
+    }
+
+    renders
+}
+
 pub fn build_series_render_data(
     candlesticks: &[CandlestickPoint],
     histograms: &[HistogramPoint],
