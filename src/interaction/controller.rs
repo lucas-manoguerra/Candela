@@ -146,7 +146,7 @@ impl InteractionController {
     /// The height is captured on pointer-down and used for the full vertical-pan gesture,
     /// so each pane's drag displacement is normalized against its own plot rectangle.
     /// This compatibility helper assumes a zero pane top; use with_geometry for
-    /// secondary-pane zoom to provide the actual screen-space plot rectangle.
+    /// secondary-pane secondary-drag or plot-wheel zoom to provide the actual rectangle.
     /// Non-finite or non-positive pane heights prevent a pan gesture from starting.
     pub fn on_event_in_pane_with_height(
         &mut self,
@@ -170,6 +170,7 @@ impl InteractionController {
     ///
     /// Secondary-button zoom captures this rectangle on pointer-down so its vertical
     /// anchor remains pane-local even when the pointer later crosses another pane.
+    /// Unqualified plot-wheel zoom uses the same rectangle for its vertical anchor.
     /// Horizontal zoom continues to affect the chart-wide shared time scale.
     pub fn on_event_in_pane_with_geometry(
         &mut self,
@@ -188,7 +189,9 @@ impl InteractionController {
         {
             return InteractionResult::default();
         }
-        let pane_top = if pane_top.is_finite() { pane_top } else { 0.0 };
+        let pane_top_is_valid = pane_top.is_finite();
+        let pane_top = if pane_top_is_valid { pane_top } else { 0.0 };
+        let pane_height = if pane_top_is_valid { pane_height } else { 0.0 };
         match event {
             InteractionEvent::PointerMove(ev) => self.on_pointer_move(ev),
             InteractionEvent::PointerDown(ev) => {
@@ -200,7 +203,9 @@ impl InteractionController {
             }
             InteractionEvent::PointerUp(ev) => self.on_pointer_up(ev),
             InteractionEvent::PointerDrag(ev) => self.on_pointer_drag(viewport, candle_count, ev),
-            InteractionEvent::Scroll(ev) => self.on_scroll(viewport, candle_count, ev),
+            InteractionEvent::Scroll(ev) => {
+                self.on_scroll(viewport, candle_count, ev, pane_id, pane_top, pane_height)
+            }
         }
     }
 
@@ -637,6 +642,9 @@ impl InteractionController {
         viewport: &mut ChartModel,
         candle_count: usize,
         ev: &ScrollEvent,
+        pane_id: PaneId,
+        pane_top: f64,
+        pane_height: f64,
     ) -> InteractionResult {
         if !ev.delta_x.is_finite()
             || !ev.delta_y.is_finite()
@@ -737,31 +745,27 @@ impl InteractionController {
             if base.is_finite() && base > 0.0 {
                 let factor = base.powf(vertical_delta / 100.0);
                 if factor.is_finite() && factor > 0.0 {
-                    let adjust_price_scale = !next.price_scale_locked();
-                    if adjust_price_scale {
-                        next.set_price_scale_auto(false);
-                    }
-                    next.zoom_to_at_normalized(
-                        next.zoom_x() * factor,
-                        if adjust_price_scale {
-                            next.zoom_y() * factor
-                        } else {
-                            next.zoom_y()
-                        },
-                        ev.x / self.screen_width,
-                        if adjust_price_scale {
-                            ev.y / self.screen_height
-                        } else {
-                            0.5
-                        },
-                        self.screen_width,
-                        self.screen_height,
+                    let next_zoom_x = next.zoom_x() * factor;
+                    next.horizontal_viewport_mut().zoom_to_at(
+                        next_zoom_x * DEFAULT_BAR_SPACING,
+                        ev.x,
                         candle_count.checked_sub(1),
+                        self.screen_width,
                     );
+                    let local_y = (pane_height > 0.0 && (pane_top + pane_height).is_finite())
+                        .then(|| ((ev.y - pane_top) / pane_height).clamp(0.0, 1.0));
+                    if let Some((scale, local_y)) = local_y
+                        .and_then(|local_y| {
+                            next.pane_vertical_viewport_mut(pane_id, PriceScaleSide::Right)
+                                .map(|scale| (scale, local_y))
+                        })
+                        .filter(|(scale, _)| !scale.is_locked())
+                    {
+                        scale.zoom_to_at(scale.zoom() * factor, local_y);
+                    }
                 }
             }
         }
-
         if horizontal_delta != 0.0 {
             next.pan_by_chart_pixels(-horizontal_delta, 0.0, self.screen_height);
         }
@@ -805,6 +809,17 @@ mod native_parity_tests {
 
     fn pointer_drag(x: f64, y: f64) -> InteractionEvent {
         InteractionEvent::PointerDrag(PointerDragEvent { x, y })
+    }
+
+    fn plot_scroll(delta_x: f64, delta_y: f64, x: f64, y: f64) -> InteractionEvent {
+        InteractionEvent::Scroll(ScrollEvent {
+            delta_x,
+            delta_y,
+            axis: None,
+            x,
+            y,
+            modifiers: Default::default(),
+        })
     }
 
     #[test]
@@ -976,6 +991,134 @@ mod native_parity_tests {
             0.0,
         );
         assert!(!controller.is_gesture_active());
+    }
+    #[test]
+    fn plot_wheel_zoom_targets_active_pane_and_shared_time_scale() {
+        use crate::pane::PaneId;
+        use crate::price_scale::PriceScaleSide;
+
+        let secondary = PaneId::new(8_101);
+        let other = PaneId::new(8_102);
+        let mut model = ChartModel::new();
+        model.add_pane(secondary, 1.0).unwrap();
+        model.add_pane(other, 1.0).unwrap();
+
+        let primary_before = *model.right_vertical_viewport();
+        let other_before = *model
+            .pane_vertical_viewport(other, PriceScaleSide::Right)
+            .unwrap();
+        let secondary_before = *model
+            .pane_vertical_viewport(secondary, PriceScaleSide::Right)
+            .unwrap();
+        let anchor_value = secondary_before
+            .coordinate_to_value(250.0, 200.0, 400.0)
+            .unwrap();
+        let logical_under_cursor = model
+            .horizontal_viewport()
+            .coordinate_to_logical(300.0, Some(99), 1_000.0)
+            .unwrap();
+        let mut controller = InteractionController::new(1_000.0, 600.0);
+        let result = controller.on_event_in_pane_with_geometry(
+            &mut model,
+            100,
+            &plot_scroll(0.0, 100.0, 300.0, 250.0),
+            secondary,
+            200.0,
+            200.0,
+        );
+
+        assert!(result.viewport_changed);
+        assert!(model.zoom_x() > 1.0);
+        assert!(
+            (model
+                .horizontal_viewport()
+                .coordinate_to_logical(300.0, Some(99), 1_000.0)
+                .unwrap()
+                - logical_under_cursor)
+                .abs()
+                < 1e-9
+        );
+        assert_eq!(*model.right_vertical_viewport(), primary_before);
+        assert_eq!(
+            model
+                .pane_vertical_viewport(other, PriceScaleSide::Right)
+                .unwrap(),
+            &other_before
+        );
+        let secondary_after = model
+            .pane_vertical_viewport(secondary, PriceScaleSide::Right)
+            .unwrap();
+        assert!(secondary_after.zoom() > secondary_before.zoom());
+        let anchor_value_after = secondary_after
+            .coordinate_to_value(250.0, 200.0, 400.0)
+            .unwrap();
+        assert!((anchor_value_after - anchor_value).abs() < 1e-9);
+    }
+
+    #[test]
+    fn plot_wheel_zoom_keeps_locked_pane_vertical_scale_unchanged() {
+        use crate::pane::PaneId;
+        use crate::price_scale::PriceScaleSide;
+
+        let pane_id = PaneId::new(8_103);
+        let mut model = ChartModel::new();
+        model.add_pane(pane_id, 1.0).unwrap();
+        model
+            .pane_vertical_viewport_mut(pane_id, PriceScaleSide::Right)
+            .unwrap()
+            .set_locked(true);
+        let before = *model
+            .pane_vertical_viewport(pane_id, PriceScaleSide::Right)
+            .unwrap();
+        let mut controller = InteractionController::new(1_000.0, 600.0);
+        let result = controller.on_event_in_pane_with_geometry(
+            &mut model,
+            100,
+            &plot_scroll(0.0, 100.0, 300.0, 300.0),
+            pane_id,
+            200.0,
+            200.0,
+        );
+
+        assert!(result.viewport_changed);
+        assert!(model.zoom_x() > 1.0);
+        assert_eq!(
+            model
+                .pane_vertical_viewport(pane_id, PriceScaleSide::Right)
+                .unwrap(),
+            &before
+        );
+    }
+
+    #[test]
+    fn plot_wheel_zoom_skips_vertical_component_for_invalid_pane_geometry() {
+        use crate::pane::PaneId;
+        use crate::price_scale::PriceScaleSide;
+
+        let pane_id = PaneId::new(8_104);
+        let mut model = ChartModel::new();
+        model.add_pane(pane_id, 1.0).unwrap();
+        let before = *model
+            .pane_vertical_viewport(pane_id, PriceScaleSide::Right)
+            .unwrap();
+        let mut controller = InteractionController::new(1_000.0, 600.0);
+        let result = controller.on_event_in_pane_with_geometry(
+            &mut model,
+            100,
+            &plot_scroll(0.0, 100.0, 300.0, 250.0),
+            pane_id,
+            200.0,
+            0.0,
+        );
+
+        assert!(result.viewport_changed);
+        assert!(model.zoom_x() > 1.0);
+        assert_eq!(
+            model
+                .pane_vertical_viewport(pane_id, PriceScaleSide::Right)
+                .unwrap(),
+            &before
+        );
     }
     #[test]
     fn native_controller_pans_chart_model_from_pointer_gestures() {
