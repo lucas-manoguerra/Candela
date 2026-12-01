@@ -16,6 +16,7 @@ This document records verified implementation boundaries. It is not a promise of
 - Interaction events, hit testing, and series-specific scale navigation.
 - Renderer-neutral scene, series layers, overlay layers, and geometry contracts.
 - Independent candlestick render bundles for every registered candlestick series, keyed by series identity and assigned default or overlay scale.
+- Independent histogram render bundles for every registered histogram series, with per-series scale transforms, shared logical time indices, baseline-aware geometry, and stable drawing order.
 - Per-series candlestick transforms use their assigned vertical viewport and shared logical time indices, preserving sparse-series gaps and model drawing order; linear, logarithmic, percentage, and inverted transforms are covered by scene-level regression tests.
 - Independent label, tick, and current-price render bundles for every visible left/right price-axis column.
 - ICU4X locale-aware date/time formatting and runtime time, price, percentage, and batch formatter callbacks.
@@ -24,7 +25,7 @@ This document records verified implementation boundaries. It is not a promise of
 
 The complete upstream v5.3.0 surface remains larger than the current implementation. The next major areas are:
 
-- Complete per-series composition for histogram and future series types, including independent histogram baselines, scale assignment, and panel behavior.
+- Complete histogram panel semantics, including dedicated volume-panel assignment, autoscale behavior, and renderer integration for independent histogram layers.
 - Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
 - Full time-scale parity: renderer-measured label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
 - Pane lifecycle and multiple independently laid-out panes.

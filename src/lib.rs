@@ -78,13 +78,14 @@ pub use price_scale_collection::PriceScaleCollectionError;
 
 /// Renderer-neutral candle, volume, color, and vertex geometry.
 pub use rendering::{
-    CandleRender, RenderColor, RenderGeometry, RenderVertex, VolumeBarRender, build_geometry,
+    CandleRender, HistogramBarRender, RenderColor, RenderGeometry, RenderVertex, VolumeBarRender,
+    build_geometry, build_histogram_geometry,
 };
 
 /// Renderer-neutral chart scene, axis output, overlays, and invalidation state.
 pub use scene::{
     ChartScene, ChartSceneConfig, ChartSceneModelError, ChartViewportSnapshot, CrosshairPriceLabel,
-    PriceAxisRender, RenderLayer,
+    HistogramRenderLayer, PriceAxisRender, RenderLayer, SeriesRenderLayer,
 };
 
 /// Series variants and errors returned by the model's series registry.
