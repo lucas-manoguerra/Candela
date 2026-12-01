@@ -1487,7 +1487,7 @@ impl ChartScene<'_> {
                 width: 1.0,
             })
             .collect();
-        let price_axes = self
+        let price_axes: Vec<PriceAxisRender> = self
             .price_axis_contexts
             .iter()
             .filter_map(|context| {
@@ -1749,13 +1749,39 @@ impl ChartScene<'_> {
                 ));
             }
         }
-        let mut grid_lines = Vec::with_capacity(price_axis_labels.len() + time_axis_labels.len());
-        for tick in &price_axis_labels {
-            if tick.y >= layout.plot.top as f32 && tick.y <= layout.plot.bottom as f32 {
+        for pane in &layout.additional_panes {
+            dividers.push(divider(
+                layout.plot.left,
+                pane.rect.top,
+                layout.plot.right,
+                pane.rect.top,
+            ));
+        }
+        let mut grid_lines = Vec::with_capacity(
+            price_axes
+                .iter()
+                .map(|axis| axis.labels.len())
+                .sum::<usize>()
+                + time_axis_labels.len(),
+        );
+        let mut emitted_price_grid_lines = Vec::new();
+        for axis in &price_axes {
+            let Some(pane_rect) = layout.pane_rect(axis.pane_id) else {
+                continue;
+            };
+            for tick in &axis.labels {
+                if tick.y < pane_rect.top as f32 || tick.y > pane_rect.bottom as f32 {
+                    continue;
+                }
+                let key = (axis.pane_id, tick.y.round() as i32);
+                if emitted_price_grid_lines.contains(&key) {
+                    continue;
+                }
+                emitted_price_grid_lines.push(key);
                 grid_lines.push(GridLineRender {
-                    start_x: layout.plot.left as f32,
+                    start_x: pane_rect.left as f32,
                     start_y: tick.y,
-                    end_x: layout.plot.right as f32,
+                    end_x: pane_rect.right as f32,
                     end_y: tick.y,
                     color: RenderColor::rgba(232, 236, 242, 255),
                     width: 1.0,
@@ -2630,6 +2656,16 @@ mod model_scene_tests {
         );
         assert!(primary_axis.current_price_marker.is_some());
         assert!(secondary_axis.current_price_marker.is_some());
+        assert!(layer.grid_lines.iter().any(|line| {
+            line.start_y == line.end_y
+                && line.start_x == primary_rect.left as f32
+                && line.end_x == primary_rect.right as f32
+        }));
+        assert!(layer.grid_lines.iter().any(|line| {
+            line.start_y == line.end_y
+                && line.start_x == secondary_rect.left as f32
+                && line.end_x == secondary_rect.right as f32
+        }));
     }
 
     #[test]
