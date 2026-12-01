@@ -4,6 +4,8 @@ use super::r#trait::HitTestable;
 use super::{HitKind, HitResult, HitSeriesId};
 use super::{HitTestContext, PaneHitTestContext, PaneHitTestObject};
 use crate::coordinates::{DataPoint, ScreenPoint};
+use crate::layout::Rect;
+use crate::rendering::CandleRender;
 
 #[derive(Debug, Clone)]
 /// A hit-test result paired with the index of the matched object.
@@ -177,6 +179,182 @@ impl HitTestable for CandleHitTest {
             },
             distance,
         })
+    }
+}
+
+/// Hit-test adapter whose geometry exactly follows a rendered candlestick body and wick.
+///
+/// Construct this from the same [`CandleRender`] values supplied to the renderer. Unlike the
+/// legacy [`CandleHitTest`], this adapter uses the rendered body width, wick width, and minimum
+/// primitive dimensions when calculating pointer distance.
+#[derive(Debug, Clone, Copy)]
+pub struct CandleRenderHitTest {
+    render: CandleRender,
+    tolerance: f64,
+}
+
+impl CandleRenderHitTest {
+    /// Creates a hit-test adapter from rendered candle geometry and a pixel tolerance.
+    ///
+    /// Returns `None` when the tolerance is negative or non-finite. Invalid individual
+    /// primitives are skipped during hit testing, matching the renderer's geometry validation.
+    pub fn new(render: CandleRender, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        Some(Self { render, tolerance })
+    }
+
+    /// Returns the rendered candle geometry used by this adapter.
+    pub fn render(&self) -> CandleRender {
+        self.render
+    }
+
+    /// Returns the pointer tolerance in screen pixels.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    fn hit_test_at(
+        &self,
+        screen_x: f64,
+        screen_y: f64,
+        cursor_data: DataPoint,
+        clip_rect: Rect,
+    ) -> Option<HitResult> {
+        if !screen_x.is_finite() || !screen_y.is_finite() {
+            return None;
+        }
+
+        let mut best: Option<(f64, ScreenPoint)> = None;
+        // The renderer draws the wick first and the body second. On an exact distance tie,
+        // prefer the body because it is the front-most primitive.
+        for rect in [self.wick_rect(), self.body_rect()].into_iter().flatten() {
+            let Some(rect) = rect.intersection(clip_rect) else {
+                continue;
+            };
+            let (distance, screen_point) = rect.distance_to(screen_x, screen_y);
+            if distance <= self.tolerance
+                && best
+                    .as_ref()
+                    .is_none_or(|(best_distance, _)| distance <= *best_distance)
+            {
+                best = Some((distance, screen_point));
+            }
+        }
+
+        let (distance, screen_point) = best?;
+        Some(HitResult {
+            kind: HitKind::Candle {
+                index: self.render.index,
+            },
+            screen_point,
+            data_point: DataPoint {
+                index: self.render.index as f64,
+                price: cursor_data.price,
+            },
+            distance,
+        })
+    }
+
+    fn body_rect(&self) -> Option<HitRect> {
+        // Keep the calculations in f32 to mirror push_body exactly, including overflow and
+        // precision collapse that cause the renderer to skip a primitive.
+        let center_y = (self.render.open_y + self.render.close_y) * 0.5;
+        let half_height = ((self.render.open_y - self.render.close_y).abs() * 0.5).max(0.5);
+        let half_width = self.render.body_width.abs() * 0.5;
+        HitRect::new(
+            f64::from(self.render.center_x - half_width),
+            f64::from(center_y - half_height),
+            f64::from(self.render.center_x + half_width),
+            f64::from(center_y + half_height),
+        )
+    }
+
+    fn wick_rect(&self) -> Option<HitRect> {
+        // Keep the calculations in f32 to mirror push_wick and push_rectangle exactly.
+        let half_width = self.render.wick_width.abs().max(0.5) * 0.5;
+        HitRect::new(
+            f64::from(self.render.center_x - half_width),
+            f64::from(self.render.high_y),
+            f64::from(self.render.center_x + half_width),
+            f64::from(self.render.low_y),
+        )
+    }
+}
+
+impl HitTestable for CandleRenderHitTest {
+    fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        self.hit_test_at(
+            ctx.screen_x,
+            ctx.screen_y,
+            ctx.cursor_to_data()?,
+            ctx.layout.plot,
+        )
+    }
+
+    fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        let legacy = ctx.hit_test_context();
+        self.hit_test_at(
+            legacy.screen_x,
+            legacy.screen_y,
+            ctx.cursor_to_data()?,
+            ctx.plot_rect(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HitRect {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl HitRect {
+    fn new(left: f64, top: f64, right: f64, bottom: f64) -> Option<Self> {
+        if ![left, top, right, bottom]
+            .iter()
+            .all(|coordinate| coordinate.is_finite())
+        {
+            return None;
+        }
+        let (top, bottom) = (top.min(bottom), top.max(bottom));
+        if right <= left || bottom <= top {
+            return None;
+        }
+        Some(Self {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+
+    fn intersection(self, clip: Rect) -> Option<Self> {
+        let left = self.left.max(clip.left);
+        let top = self.top.max(clip.top);
+        let right = self.right.min(clip.right);
+        let bottom = self.bottom.min(clip.bottom);
+        if right <= left || bottom <= top {
+            return None;
+        }
+        Self::new(left, top, right, bottom)
+    }
+
+    fn distance_to(self, x: f64, y: f64) -> (f64, ScreenPoint) {
+        let closest_x = x.clamp(self.left, self.right);
+        let closest_y = y.clamp(self.top, self.bottom);
+        let dx = x - closest_x;
+        let dy = y - closest_y;
+        (
+            dx.hypot(dy),
+            ScreenPoint {
+                x: closest_x,
+                y: closest_y,
+            },
+        )
     }
 }
 
@@ -513,5 +691,198 @@ mod pane_tests {
 
         assert!(hit_test_objects_in_pane::<CandleHitTest>(&[], &context).is_none());
         assert!(hit_test_all_in_pane::<CandleHitTest>(&[], &context).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod rendered_candle_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::pane::{PaneCollection, PaneId};
+    use crate::scene::ChartViewportSnapshot;
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn render() -> CandleRender {
+        CandleRender {
+            index: 7,
+            open_y: 290.0,
+            high_y: 270.0,
+            low_y: 330.0,
+            close_y: 310.0,
+            center_x: 500.0,
+            body_width: 8.0,
+            wick_width: 1.0,
+            color: crate::rendering::RenderColor::GREEN,
+            volume: 500.0,
+        }
+    }
+
+    fn viewport() -> ChartViewportSnapshot {
+        let horizontal = HorizontalViewport::new();
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        ChartViewportSnapshot::new(horizontal, vertical)
+    }
+
+    fn layout() -> ChartLayout {
+        ChartLayout::compute(1_920.0, 1_080.0)
+    }
+
+    fn hit_at(render: CandleRender, x: f64, y: f64, tolerance: f64) -> Option<HitResult> {
+        let viewport = viewport();
+        let layout = layout();
+        let context = HitTestContext::new(&viewport, &layout, x, y, 100);
+        CandleRenderHitTest::new(render, tolerance)?.hit_test(&context)
+    }
+
+    #[test]
+    fn rendered_candle_hit_uses_the_visible_body_width() {
+        let candle = render();
+        let hit = hit_at(candle, 504.75, 300.0, 1.0).unwrap();
+        assert_eq!(hit.kind, HitKind::Candle { index: 7 });
+        assert!((hit.distance - 0.75).abs() < f64::EPSILON);
+        assert_eq!(hit.screen_point, ScreenPoint { x: 504.0, y: 300.0 });
+        assert!(hit_at(candle, 505.1, 300.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn rendered_candle_hit_includes_wick_only_regions_and_width() {
+        let candle = render();
+        let hit = hit_at(candle, 500.4, 275.0, 0.0).unwrap();
+        assert_eq!(hit.distance, 0.0);
+        assert_eq!(hit.screen_point, ScreenPoint { x: 500.4, y: 275.0 });
+
+        let narrow_wick = CandleRender {
+            wick_width: 0.1,
+            ..candle
+        };
+        assert!(hit_at(narrow_wick, 500.4, 275.0, 0.1).is_none());
+    }
+
+    #[test]
+    fn rendered_candle_hit_matches_the_minimum_visible_body_height() {
+        let candle = CandleRender {
+            open_y: 300.0,
+            close_y: 300.0,
+            ..render()
+        };
+        let hit = hit_at(candle, 503.5, 300.0, 0.0).unwrap();
+        assert_eq!(hit.distance, 0.0);
+    }
+
+    #[test]
+    fn rendered_candle_hit_skips_invalid_or_degenerate_primitives() {
+        assert!(CandleRenderHitTest::new(render(), f64::NAN).is_none());
+        assert!(CandleRenderHitTest::new(render(), -0.1).is_none());
+
+        let no_geometry = CandleRender {
+            body_width: 0.0,
+            high_y: 300.0,
+            low_y: 300.0,
+            ..render()
+        };
+        assert!(hit_at(no_geometry, 500.0, 300.0, 10.0).is_none());
+
+        let wick_only = CandleRender {
+            open_y: f32::NAN,
+            close_y: f32::INFINITY,
+            ..render()
+        };
+        assert!(hit_at(wick_only, 500.0, 275.0, 0.0).is_some());
+
+        let overflowing_body = CandleRender {
+            open_y: f32::MAX,
+            close_y: f32::MAX,
+            high_y: 300.0,
+            low_y: 300.0,
+            ..render()
+        };
+        let adapter = CandleRenderHitTest::new(overflowing_body, 1.0).unwrap();
+        assert!(adapter.body_rect().is_none());
+    }
+
+    #[test]
+    fn rendered_candle_hit_ignores_primitives_clipped_outside_the_chart_plot() {
+        let viewport = viewport();
+        let layout = layout();
+        let x = layout.plot.left + 0.2;
+        let y = layout.plot.top + layout.plot.height() / 2.0;
+        let context = HitTestContext::new(&viewport, &layout, x, y, 100);
+        let clipped = CandleRender {
+            center_x: (layout.plot.left - 5.0) as f32,
+            open_y: y as f32 - 4.0,
+            high_y: y as f32 - 10.0,
+            low_y: y as f32 + 10.0,
+            close_y: y as f32 + 4.0,
+            ..render()
+        };
+
+        assert!(
+            CandleRenderHitTest::new(clipped, 1.5)
+                .unwrap()
+                .hit_test(&context)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rendered_candle_pane_hit_clips_geometry_to_the_selected_pane() {
+        let pane_id = PaneId::new(72);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(pane_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes(1_920.0, 1_080.0, panes.panes());
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() / 2.0;
+        let y = pane.top + 0.2;
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), vertical);
+        let context = HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let clipped = CandleRender {
+            center_x: x as f32,
+            open_y: pane.top as f32 - 3.0,
+            high_y: pane.top as f32 - 4.0,
+            low_y: pane.top as f32 - 1.0,
+            close_y: pane.top as f32 - 1.0,
+            ..render()
+        };
+
+        assert!(
+            CandleRenderHitTest::new(clipped, 1.5)
+                .unwrap()
+                .hit_test_in_pane(&context)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rendered_candle_pane_hit_uses_pane_local_price_coordinates() {
+        let pane_id = PaneId::new(71);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(pane_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes(1_920.0, 1_080.0, panes.panes());
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() / 2.0;
+        let y = pane.top + pane.height() / 2.0;
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), vertical);
+        let context = HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let candle = CandleRender {
+            center_x: x as f32,
+            open_y: y as f32 - 4.0,
+            high_y: y as f32 - 10.0,
+            low_y: y as f32 + 10.0,
+            close_y: y as f32 + 4.0,
+            ..render()
+        };
+        let hit = CandleRenderHitTest::new(candle, 1.0)
+            .unwrap()
+            .hit_test_in_pane(&context)
+            .unwrap();
+
+        assert!((hit.data_point.price - 150.0).abs() < 1.0);
+        assert_eq!(hit.data_point.index, 7.0);
     }
 }

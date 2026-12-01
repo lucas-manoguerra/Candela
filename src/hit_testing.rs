@@ -126,6 +126,11 @@ impl PaneHitTestContext<'_> {
         &self.context
     }
 
+    /// Returns the plot rectangle used to clip pane-scoped hit geometry.
+    pub fn plot_rect(&self) -> Rect {
+        self.plot_rect
+    }
+
     /// Returns whether the pointer lies inside the selected pane's plot rectangle.
     pub fn is_inside_plot(&self) -> bool {
         self.context.is_inside_rect(self.plot_rect)
@@ -432,8 +437,8 @@ mod context_tests {
 pub mod hit_tester;
 pub mod r#trait;
 pub use hit_tester::{
-    CandleHitTest, HitTesterResult, hit_test_all, hit_test_all_in_pane, hit_test_objects,
-    hit_test_objects_in_pane,
+    CandleHitTest, CandleRenderHitTest, HitTesterResult, hit_test_all, hit_test_all_in_pane,
+    hit_test_objects, hit_test_objects_in_pane,
 };
 pub use r#trait::HitTestable;
 
