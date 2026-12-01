@@ -5,7 +5,7 @@ use super::{HitKind, HitResult, HitSeriesId};
 use super::{HitTestContext, PaneHitTestContext, PaneHitTestObject};
 use crate::coordinates::{DataPoint, ScreenPoint};
 use crate::layout::Rect;
-use crate::rendering::CandleRender;
+use crate::rendering::{CandleRender, HistogramBarRender};
 
 #[derive(Debug, Clone)]
 /// A hit-test result paired with the index of the matched object.
@@ -284,6 +284,118 @@ impl CandleRenderHitTest {
 }
 
 impl HitTestable for CandleRenderHitTest {
+    fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        self.hit_test_at(
+            ctx.screen_x,
+            ctx.screen_y,
+            ctx.cursor_to_data()?,
+            ctx.layout.plot,
+        )
+    }
+
+    fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        let legacy = ctx.hit_test_context();
+        self.hit_test_at(
+            legacy.screen_x,
+            legacy.screen_y,
+            ctx.cursor_to_data()?,
+            ctx.plot_rect(),
+        )
+    }
+}
+
+/// Hit-test adapter whose rectangle matches one rendered histogram bar.
+///
+/// The adapter preserves the histogram series identity and logical index while measuring
+/// pointer distance against the same rectangle emitted by [`crate::rendering::build_histogram_geometry`].
+#[derive(Debug, Clone, Copy)]
+pub struct HistogramRenderHitTest {
+    render: HistogramBarRender,
+    series_id: HitSeriesId,
+    tolerance: f64,
+}
+
+impl HistogramRenderHitTest {
+    /// Creates a histogram hit-test adapter from rendered geometry and a pixel tolerance.
+    ///
+    /// Returns `None` when the tolerance is negative or non-finite. Invalid bar geometry is
+    /// skipped during hit testing, matching the renderer's validation rules.
+    pub fn new(render: HistogramBarRender, series_id: HitSeriesId, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        Some(Self {
+            render,
+            series_id,
+            tolerance,
+        })
+    }
+
+    /// Returns the rendered histogram bar geometry used by this adapter.
+    pub fn render(&self) -> HistogramBarRender {
+        self.render
+    }
+
+    /// Returns the identity of the histogram series that owns the bar.
+    pub fn series_id(&self) -> HitSeriesId {
+        self.series_id
+    }
+
+    /// Returns the pointer tolerance in screen pixels.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    fn hit_test_at(
+        &self,
+        screen_x: f64,
+        screen_y: f64,
+        cursor_data: DataPoint,
+        clip_rect: Rect,
+    ) -> Option<HitResult> {
+        if !screen_x.is_finite() || !screen_y.is_finite() {
+            return None;
+        }
+        let rect = self.bar_rect()?.intersection(clip_rect)?;
+        let (distance, screen_point) = rect.distance_to(screen_x, screen_y);
+        if distance > self.tolerance {
+            return None;
+        }
+        Some(HitResult {
+            kind: HitKind::Series {
+                series_id: self.series_id,
+            },
+            screen_point,
+            data_point: DataPoint {
+                index: self.render.index as f64,
+                price: cursor_data.price,
+            },
+            distance,
+        })
+    }
+
+    fn bar_rect(&self) -> Option<HitRect> {
+        // Match build_histogram_geometry's f32 validation and arithmetic exactly.
+        if !self.render.center_x.is_finite()
+            || !self.render.top_y.is_finite()
+            || !self.render.bottom_y.is_finite()
+            || !self.render.width.is_finite()
+            || self.render.width <= 0.0
+            || self.render.bottom_y <= self.render.top_y
+        {
+            return None;
+        }
+        let half_width = self.render.width * 0.5;
+        HitRect::new(
+            f64::from(self.render.center_x - half_width),
+            f64::from(self.render.top_y),
+            f64::from(self.render.center_x + half_width),
+            f64::from(self.render.bottom_y),
+        )
+    }
+}
+
+impl HitTestable for HistogramRenderHitTest {
     fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
         self.hit_test_at(
             ctx.screen_x,
@@ -884,5 +996,160 @@ mod rendered_candle_tests {
 
         assert!((hit.data_point.price - 150.0).abs() < 1.0);
         assert_eq!(hit.data_point.index, 7.0);
+    }
+}
+
+#[cfg(test)]
+mod rendered_histogram_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::pane::{PaneCollection, PaneId};
+    use crate::scene::ChartViewportSnapshot;
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn render() -> HistogramBarRender {
+        HistogramBarRender {
+            index: 12,
+            center_x: 500.0,
+            top_y: 290.0,
+            bottom_y: 310.0,
+            width: 8.0,
+            color: crate::rendering::RenderColor::GREEN,
+        }
+    }
+
+    fn viewport() -> ChartViewportSnapshot {
+        let horizontal = HorizontalViewport::new();
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        ChartViewportSnapshot::new(horizontal, vertical)
+    }
+
+    fn layout() -> ChartLayout {
+        ChartLayout::compute(1_920.0, 1_080.0)
+    }
+
+    fn hit_at(render: HistogramBarRender, x: f64, y: f64, tolerance: f64) -> Option<HitResult> {
+        let viewport = viewport();
+        let layout = layout();
+        let context = HitTestContext::new(&viewport, &layout, x, y, 100);
+        HistogramRenderHitTest::new(render, HitSeriesId(23), tolerance)?.hit_test(&context)
+    }
+
+    #[test]
+    fn histogram_hit_matches_rendered_rectangle_and_preserves_series_identity() {
+        let bar = render();
+        let hit = hit_at(bar, 504.75, 300.0, 1.0).unwrap();
+        assert_eq!(
+            hit.kind,
+            HitKind::Series {
+                series_id: HitSeriesId(23)
+            }
+        );
+        assert_eq!(hit.data_point.index, 12.0);
+        assert!((hit.distance - 0.75).abs() < f64::EPSILON);
+        assert_eq!(hit.screen_point, ScreenPoint { x: 504.0, y: 300.0 });
+        assert!(hit_at(bar, 505.1, 300.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn histogram_hit_rejects_invalid_tolerance_and_degenerate_geometry() {
+        assert!(HistogramRenderHitTest::new(render(), HitSeriesId(23), f64::NAN).is_none());
+        assert!(HistogramRenderHitTest::new(render(), HitSeriesId(23), -0.1).is_none());
+        for invalid in [
+            HistogramBarRender {
+                width: 0.0,
+                ..render()
+            },
+            HistogramBarRender {
+                width: f32::NAN,
+                ..render()
+            },
+            HistogramBarRender {
+                bottom_y: 290.0,
+                ..render()
+            },
+            HistogramBarRender {
+                center_x: f32::INFINITY,
+                ..render()
+            },
+            HistogramBarRender {
+                center_x: f32::MAX,
+                ..render()
+            },
+            HistogramBarRender {
+                center_x: f32::MAX,
+                width: f32::MAX,
+                ..render()
+            },
+            HistogramBarRender {
+                top_y: f32::NAN,
+                ..render()
+            },
+        ] {
+            assert!(hit_at(invalid, 500.0, 300.0, 5.0).is_none());
+        }
+    }
+
+    #[test]
+    fn histogram_hit_ignores_bars_clipped_outside_the_chart_plot() {
+        let viewport = viewport();
+        let layout = layout();
+        let x = layout.plot.left + 0.2;
+        let y = layout.plot.top + layout.plot.height() / 2.0;
+        let context = HitTestContext::new(&viewport, &layout, x, y, 100);
+        let clipped = HistogramBarRender {
+            center_x: (layout.plot.left - 5.0) as f32,
+            top_y: y as f32 - 4.0,
+            bottom_y: y as f32 + 4.0,
+            ..render()
+        };
+
+        assert!(
+            HistogramRenderHitTest::new(clipped, HitSeriesId(23), 1.5)
+                .unwrap()
+                .hit_test(&context)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn histogram_pane_hit_clips_to_the_selected_pane_and_uses_local_price() {
+        let pane_id = PaneId::new(81);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(pane_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes(1_920.0, 1_080.0, panes.panes());
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() / 2.0;
+        let y = pane.top + pane.height() / 2.0;
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), vertical);
+        let context = HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let bar = HistogramBarRender {
+            center_x: x as f32,
+            top_y: y as f32 - 4.0,
+            bottom_y: y as f32 + 4.0,
+            ..render()
+        };
+        let hit = HistogramRenderHitTest::new(bar, HitSeriesId(23), 1.0)
+            .unwrap()
+            .hit_test_in_pane(&context)
+            .unwrap();
+        assert_eq!(hit.data_point.index, 12.0);
+        assert!((hit.data_point.price - 150.0).abs() < 1.0);
+
+        let clipped = HistogramBarRender {
+            top_y: pane.top as f32 - 3.0,
+            bottom_y: pane.top as f32 - 1.0,
+            ..bar
+        };
+        assert!(
+            HistogramRenderHitTest::new(clipped, HitSeriesId(23), 1.5)
+                .unwrap()
+                .hit_test_in_pane(&context)
+                .is_none()
+        );
     }
 }
