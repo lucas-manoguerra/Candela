@@ -1,4 +1,4 @@
-# Implementation status
+﻿# Implementation status
 
 This document records verified implementation boundaries. It is not a promise of complete Lightweight Charts compatibility.
 

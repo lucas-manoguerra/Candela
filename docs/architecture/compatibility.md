@@ -1,4 +1,4 @@
-# Compatibility and parity
+﻿# Compatibility and parity
 
 ## Reference
 
