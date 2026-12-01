@@ -1,11 +1,14 @@
 use candela_chart::RenderColor;
 use candela_chart::chart_model::ChartModelError;
-use candela_chart::series::{CandlestickSeries, SeriesId};
+use candela_chart::histogram::{HistogramPoint, HistogramSeries};
+use candela_chart::layout::ChartLayout;
+use candela_chart::scene::{ChartScene, ChartSceneConfig, SeriesMarkerRender};
+use candela_chart::series::{CandlestickPoint, CandlestickSeries, SeriesId};
+use candela_chart::time_point::TimePoint;
 use candela_chart::{
     ChartModel, SeriesMarker, SeriesMarkerPosition, SeriesMarkerShape, SeriesMarkerZOrder,
     SeriesMarkersOptions,
 };
-
 #[test]
 fn public_series_marker_api_supports_per_series_replace_options_and_detach() {
     let first = SeriesId::new(700);
@@ -73,4 +76,49 @@ fn public_series_marker_api_rejects_unknown_series_and_cleans_removed_series() {
     assert!(model.series_markers(id).is_some());
     model.remove_series(id).unwrap();
     assert!(model.series_markers(id).is_none());
+}
+
+#[test]
+fn public_scene_api_exposes_renderer_neutral_series_marker_anchors() {
+    let candle_id = SeriesId::new(703);
+    let volume_id = SeriesId::new(704);
+    let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+
+    let mut candles = CandlestickSeries::new(candle_id);
+    candles
+        .replace_all([CandlestickPoint::new(time, 10.0, 14.0, 8.0, 12.0).unwrap()])
+        .unwrap();
+    let mut volume = HistogramSeries::new(volume_id);
+    volume
+        .replace_all([HistogramPoint::new(time, 500.0).unwrap()])
+        .unwrap();
+
+    let mut model = ChartModel::new();
+    model.add_series(candles).unwrap();
+    model.add_histogram_series(volume).unwrap();
+    model
+        .set_series_markers(
+            candle_id,
+            [SeriesMarker::new(
+                time.open_time_ms(),
+                SeriesMarkerPosition::InBar,
+                SeriesMarkerShape::ArrowUp,
+                RenderColor::GREEN,
+                None,
+            )
+            .unwrap()
+            .with_id("public-anchor")],
+        )
+        .unwrap();
+
+    let scene =
+        ChartScene::from_model(&model, candle_id, volume_id, ChartSceneConfig::default()).unwrap();
+    let layer = scene.build_series_layer(&ChartLayout::compute(640.0, 480.0));
+    let marker: &SeriesMarkerRender = layer.series_markers.first().unwrap();
+
+    assert_eq!(marker.series_id, candle_id);
+    assert_eq!(marker.marker_id.as_deref(), Some("public-anchor"));
+    assert_eq!(marker.position, SeriesMarkerPosition::InBar);
+    assert_eq!(marker.price, 12.0);
+    assert!(marker.x.is_finite() && marker.y.is_finite());
 }

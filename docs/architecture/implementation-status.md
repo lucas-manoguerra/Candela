@@ -25,7 +25,7 @@ This document records verified implementation boundaries. It is not a promise of
 - Per-series candlestick transforms use their assigned vertical viewport and shared logical time indices, preserving sparse-series gaps and model drawing order; linear, logarithmic, percentage, and inverted transforms are covered by scene-level regression tests.
 - Independent label, tick, and current-price render bundles for every visible left/right price-axis column.
 - ICU4X locale-aware date/time formatting and runtime time, price, percentage, and batch formatter callbacks.
-- Typed v5.3.0 series-marker definitions, per-series marker collections and options, finite-price/size validation, and model lifecycle cleanup when a series is removed.
+- Typed v5.3.0 series-marker definitions, per-series marker collections and options, finite-price/size validation, model lifecycle cleanup when a series is removed, and renderer-neutral marker anchor composition using owning-series timestamps, panes, and price scales with deterministic marker z-order.
 
 ## Remaining parity work
 
@@ -37,7 +37,7 @@ The complete upstream v5.3.0 surface remains larger than the current implementat
 - Remaining pane interaction lifecycle: automatic scene-wide hit-test routing for drawings, markers, price-axis badges and labels, time-axis labels, and arbitrary overlays, plus overlay-scale interaction semantics. Pane-scoped generic object selection and visible left/right price-axis target resolution are implemented. Default right-axis auto-fit, primary drag pan, secondary drag zoom, pane-local plot wheel zoom, series-targeted axis gestures, and pane-specific price-axis/grid/crosshair composition are implemented.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
-- Series-marker scene composition, glyph/text rendering, marker-driven autoscale expansion, hit testing, and interaction semantics.
+- Remaining series-marker parity: glyph/text rendering and measurement, marker-driven autoscale expansion, hit testing, collision avoidance, and interaction semantics.
 - Remaining upstream series types, series options, price lines, and other chart primitives.
 - Renderer adapter behavior, text measurement, and platform presentation contracts.
 
