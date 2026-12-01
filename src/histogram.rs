@@ -50,6 +50,7 @@ pub struct HistogramSeries {
     id: SeriesId,
     points: Vec<HistogramPoint>,
     price_format: PriceFormat,
+    baseline: Option<f64>,
 }
 
 impl HistogramSeries {
@@ -59,6 +60,7 @@ impl HistogramSeries {
             id,
             points: Vec::new(),
             price_format: PriceFormat::default(),
+            baseline: None,
         }
     }
 
@@ -70,6 +72,20 @@ impl HistogramSeries {
     /// Replaces the price format used by this series.
     pub fn set_price_format(&mut self, price_format: PriceFormat) {
         self.price_format = price_format;
+    }
+
+    /// Returns the optional baseline used by rendering and histogram autoscaling.
+    pub const fn baseline(&self) -> Option<f64> {
+        self.baseline
+    }
+
+    /// Sets an explicit finite baseline; `None` restores the zero baseline for rendering.
+    pub fn set_baseline(&mut self, baseline: Option<f64>) -> bool {
+        if baseline.is_some_and(|value| !value.is_finite()) {
+            return false;
+        }
+        self.baseline = baseline;
+        true
     }
 
     /// Returns the stable identity of this series.
@@ -170,6 +186,18 @@ mod tests {
         .unwrap();
         series.set_price_format(format);
         assert_eq!(series.price_format(), format);
+    }
+
+    #[test]
+    fn histogram_series_accepts_optional_finite_baselines() {
+        let mut series = HistogramSeries::new(SeriesId::new(9));
+        assert_eq!(series.baseline(), None);
+        assert!(series.set_baseline(Some(100.0)));
+        assert_eq!(series.baseline(), Some(100.0));
+        assert!(!series.set_baseline(Some(f64::NAN)));
+        assert_eq!(series.baseline(), Some(100.0));
+        assert!(series.set_baseline(None));
+        assert_eq!(series.baseline(), None);
     }
 
     #[test]

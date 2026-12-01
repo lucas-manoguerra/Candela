@@ -16,7 +16,7 @@ This document records verified implementation boundaries. It is not a promise of
 - Interaction events, hit testing, and series-specific scale navigation.
 - Renderer-neutral scene, series layers, overlay layers, and geometry contracts.
 - Independent candlestick render bundles for every registered candlestick series, keyed by series identity and assigned default or overlay scale.
-- Independent histogram render bundles for every registered histogram series, with per-series scale transforms, shared logical time indices, baseline-aware geometry, and stable drawing order.
+- Independent histogram render bundles for every registered histogram series, with per-series scale transforms, shared logical time indices, configurable finite baselines, baseline-aware geometry and autoscale inclusion, and stable drawing order.
 - Per-series candlestick transforms use their assigned vertical viewport and shared logical time indices, preserving sparse-series gaps and model drawing order; linear, logarithmic, percentage, and inverted transforms are covered by scene-level regression tests.
 - Independent label, tick, and current-price render bundles for every visible left/right price-axis column.
 - ICU4X locale-aware date/time formatting and runtime time, price, percentage, and batch formatter callbacks.

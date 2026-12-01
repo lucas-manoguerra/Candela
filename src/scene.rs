@@ -993,6 +993,7 @@ struct HistogramSceneContext<'a> {
     z_order: usize,
     points: &'a [HistogramPoint],
     logical_indices: Vec<usize>,
+    baseline: f64,
     viewport: ChartViewportSnapshot,
 }
 
@@ -1181,6 +1182,7 @@ impl<'a> ChartScene<'a> {
                         .unwrap_or(usize::MAX),
                     points: histogram.points(),
                     logical_indices,
+                    baseline: histogram.baseline().unwrap_or(0.0),
                     viewport: ChartViewportSnapshot::new(
                         *model.horizontal_viewport(),
                         *model.vertical_viewport_for_series(histogram.id()),
@@ -2435,7 +2437,7 @@ impl ChartScene<'_> {
                                 + (logical_index - visible.first) as f64
                                     * viewport.candle_spacing();
                             let baseline_y = viewport.price_to_coordinate(
-                                0.0,
+                                source.baseline,
                                 layout.plot.top,
                                 layout.plot.bottom,
                             )?;
@@ -2537,6 +2539,7 @@ mod model_scene_tests {
                 HistogramPoint::new(times[2], 1_300.0).unwrap(),
             ])
             .unwrap();
+        assert!(overlay.set_baseline(Some(1_000.0)));
 
         let mut model = ChartModel::new();
         model.add_series(candles).unwrap();
@@ -2608,6 +2611,13 @@ mod model_scene_tests {
         );
         assert_ne!(overlay_layer.bars[0].top_y, paired_layer.bars[0].top_y);
         assert_eq!(overlay_layer.z_order, 2);
+        assert!(overlay_layer.bars[0].bottom_y > overlay_layer.bars[0].top_y);
+        let expected_baseline_y = model
+            .overlay_vertical_viewport(overlay_scale_id)
+            .unwrap()
+            .value_to_coordinate(1_000.0, layout.plot.top, layout.plot.bottom)
+            .unwrap() as f32;
+        assert!((overlay_layer.bars[0].bottom_y - expected_baseline_y).abs() < 0.01);
     }
 
     #[test]
