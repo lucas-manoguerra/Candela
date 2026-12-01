@@ -113,6 +113,10 @@ The core does not depend on a GUI framework or GPU API. Renderer integrations be
 
 Read the [architecture guide](docs/architecture/README.md) and [project standards](docs/standards/README.md).
 
+Additional guides: [implementation status](docs/architecture/implementation-status.md), [renderer contract](docs/architecture/renderer-contract.md), [time and localization](docs/architecture/time-localization.md), [integration](docs/integrations/README.md), [versioning](docs/releases/versioning.md), and [roadmap](ROADMAP.md).
+
+Documentation languages: [English](README.md), [Español](docs/i18n/es/README.md), [Português (Brasil)](docs/i18n/pt-BR/README.md), [日本語](docs/i18n/ja/README.md), [简体中文](docs/i18n/zh-CN/README.md), [한국어](docs/i18n/ko/README.md).
+
 ## Compatibility and roadmap
 
 The reference implementation is pinned to TradingView Lightweight Charts tag v5.3.0. Candela tracks behavior, not TypeScript implementation details. Parity requires identified upstream behavior, a complete implementation for the declared scope, regression tests, and documentation of intentional differences.

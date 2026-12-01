@@ -1,4 +1,4 @@
-﻿# Release process
+# Release process
 
 Candela is pre-1.0. Public APIs may evolve, but changes must be deliberate and documented.
 
@@ -21,3 +21,5 @@ Before 1.0, breaking changes may occur but must be called out in release notes. 
 ## crates.io and docs.rs
 
 Review package contents, licensing, metadata, feature behavior, and reproducible builds before first publication.
+
+See the [versioning policy](versioning.md) for MSRV, pre-1.0 compatibility, and tag requirements.
