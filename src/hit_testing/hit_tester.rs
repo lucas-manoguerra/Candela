@@ -651,15 +651,25 @@ impl SeriesMarkerRenderHitTest {
         let shaft_top = if up { center_y } else { center_y - half_arrow };
         let shaft_bottom = if up { center_y + half_arrow } else { center_y };
         let shaft_hit = if half_base == 0.0 {
-            let nearest_y = screen_y.clamp(shaft_top, shaft_bottom);
-            let distance = (screen_x - center_x).hypot(screen_y - nearest_y);
-            (distance <= self.tolerance).then_some((
-                distance,
-                ScreenPoint {
-                    x: center_x,
-                    y: nearest_y,
-                },
-            ))
+            let start = ScreenPoint {
+                x: center_x,
+                y: shaft_top,
+            };
+            let end = ScreenPoint {
+                x: center_x,
+                y: shaft_bottom,
+            };
+            clip_segment_to_rect(start, end, pane_rect).and_then(|(start, end)| {
+                let (distance, point) = segment_distance(
+                    ScreenPoint {
+                        x: screen_x,
+                        y: screen_y,
+                    },
+                    start,
+                    end,
+                );
+                (distance <= self.tolerance).then_some((distance, point))
+            })
         } else {
             HitRect::new(
                 center_x - half_base,
@@ -754,6 +764,54 @@ fn clipped_circle_distance(
         }
     }
     best
+}
+
+fn clip_segment_to_rect(
+    start: ScreenPoint,
+    end: ScreenPoint,
+    clip: Rect,
+) -> Option<(ScreenPoint, ScreenPoint)> {
+    if !clip.is_valid() {
+        return None;
+    }
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let mut t_enter: f64 = 0.0;
+    let mut t_exit: f64 = 1.0;
+
+    for (p, q) in [
+        (-dx, start.x - clip.left),
+        (dx, clip.right - start.x),
+        (-dy, start.y - clip.top),
+        (dy, clip.bottom - start.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let ratio = q / p;
+        if p < 0.0 {
+            t_enter = t_enter.max(ratio);
+        } else {
+            t_exit = t_exit.min(ratio);
+        }
+        if t_enter > t_exit {
+            return None;
+        }
+    }
+
+    Some((
+        ScreenPoint {
+            x: start.x + t_enter * dx,
+            y: start.y + t_enter * dy,
+        },
+        ScreenPoint {
+            x: start.x + t_exit * dx,
+            y: start.y + t_exit * dy,
+        },
+    ))
 }
 
 fn clip_triangle_to_rect(points: &[ScreenPoint; 3], clip: Rect) -> ([ScreenPoint; 8], usize) {
@@ -5081,6 +5139,28 @@ mod series_marker_hit_tests {
         }
         assert_eq!(hit.data_point.index, 42.0);
         assert_eq!(hit.data_point.price, 42.5);
+    }
+
+    #[test]
+    fn one_pixel_arrow_shaft_is_clipped_to_the_pane_before_hit_testing() {
+        let pane = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let clipped = clip_segment_to_rect(
+            ScreenPoint { x: 5.0, y: -5.0 },
+            ScreenPoint { x: 5.0, y: 15.0 },
+            pane,
+        )
+        .unwrap();
+        assert_eq!(clipped.0, ScreenPoint { x: 5.0, y: 0.0 });
+        assert_eq!(clipped.1, ScreenPoint { x: 5.0, y: 10.0 });
+
+        assert!(
+            clip_segment_to_rect(
+                ScreenPoint { x: -5.0, y: -5.0 },
+                ScreenPoint { x: -5.0, y: 15.0 },
+                pane,
+            )
+            .is_none()
+        );
     }
 
     #[test]
