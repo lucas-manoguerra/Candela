@@ -121,7 +121,10 @@ fn public_scene_api_exposes_renderer_neutral_series_marker_anchors() {
     assert_eq!(marker.marker_id.as_deref(), Some("public-anchor"));
     assert_eq!(marker.position, SeriesMarkerPosition::InBar);
     assert_eq!(marker.price, 12.0);
+    assert_eq!(marker.glyph_size, 22.0);
     assert_eq!(marker.shape_size, 23.0);
+    assert_eq!(marker.arrow_base_width, Some(11.0));
+    assert_eq!(marker.shape_margin, 3.0);
     assert_eq!(marker.glyph_y, marker.y);
     assert!(marker.x.is_finite() && marker.y.is_finite());
 
