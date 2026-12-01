@@ -297,9 +297,18 @@ fn draw_chart(
         .vertical_viewport_mut()
         .update_auto_range(min_price - padding, max_price + padding);
 
-    interaction.set_screen_size(rect.width() as f64, rect.height() as f64);
+    // Candela's horizontal viewport is expressed in plot-local coordinates,
+    // excluding the left gutter and right price-axis reservation.
+    interaction.set_screen_size(layout.plot_width(), rect.height() as f64);
     let pointer = ui.input(|input| input.pointer.interact_pos());
     let local_pointer = pointer.map(|point| (point.x - rect.left(), point.y - rect.top()));
+    let plot_pointer = local_pointer.map(|(x, y)| (x - layout.plot.left as f32, y));
+    let pointer_in_plot = local_pointer.is_some_and(|(x, y)| {
+        x >= layout.plot.left as f32
+            && x <= layout.plot.right as f32
+            && y >= layout.plot.top as f32
+            && y <= layout.plot.bottom as f32
+    });
     let modifiers = ui.input(|input| Modifiers {
         shift: input.modifiers.shift,
         ctrl: input.modifiers.ctrl,
@@ -307,7 +316,8 @@ fn draw_chart(
     });
 
     if response.hovered()
-        && let Some((x, y)) = local_pointer
+        && pointer_in_plot
+        && let Some((x, y)) = plot_pointer
     {
         for (button, egui_button) in [
             (PointerButton::Primary, egui::PointerButton::Primary),
@@ -333,7 +343,8 @@ fn draw_chart(
     }
 
     if response.dragged()
-        && let Some((x, y)) = local_pointer
+        && interaction.is_gesture_active()
+        && let Some((x, y)) = plot_pointer
     {
         let event = InteractionEvent::PointerDrag(PointerDragEvent {
             x: x as f64,
@@ -367,7 +378,8 @@ fn draw_chart(
     }
 
     if response.hovered()
-        && let Some((x, y)) = local_pointer
+        && pointer_in_plot
+        && let Some((x, y)) = plot_pointer
     {
         let delta = ui.input(|input| input.smooth_scroll_delta);
         if delta != Vec2::ZERO {

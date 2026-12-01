@@ -280,6 +280,17 @@ async fn send_history_snapshot(
         .map_err(|_| "market feed receiver closed".to_owned())
 }
 
+fn flush_pending_updates(
+    sender: &UnboundedSender<MarketEvent>,
+    pending: &mut BTreeMap<i64, MarketCandle>,
+) {
+    for (_, candle) in std::mem::take(pending) {
+        if sender.send(MarketEvent::Update(candle)).is_err() {
+            break;
+        }
+    }
+}
+
 fn spawn_history_snapshot(
     client: &Client,
     symbol: &str,
@@ -328,6 +339,9 @@ pub async fn run_market_feed(
                 let mut next_backfill_attempt = Instant::now() + Duration::from_secs(10);
                 let mut history_task =
                     Some(spawn_history_snapshot(&client, &symbol, interval, &sender));
+                // Updates received during a REST snapshot must follow its Historical
+                // event in the channel, otherwise an older snapshot can overwrite live data.
+                let mut pending_stream_updates = BTreeMap::new();
                 let stream_started_at = Instant::now();
                 let (_, mut stream) = socket.split();
                 loop {
@@ -360,6 +374,9 @@ pub async fn run_market_feed(
                                     backfill_on_reconnect = true;
                                 }
                             }
+                            // The snapshot task sends Historical before completing. Flush
+                            // updates received during the request only after that event.
+                            flush_pending_updates(&sender, &mut pending_stream_updates);
                             // Schedule the next retry from completion, never from request start.
                             next_backfill_attempt = Instant::now() + Duration::from_secs(10);
                         }
@@ -373,7 +390,9 @@ pub async fn run_market_feed(
                                 Ok(tokio_tungstenite::tungstenite::Message::Text(text)) => {
                                     match parse_stream_message(text.as_ref()) {
                                         Ok(candle) => {
-                                            if sender.send(MarketEvent::Update(candle)).is_err() {
+                                            if history_task.is_some() {
+                                                pending_stream_updates.insert(candle.open_time_ms, candle);
+                                            } else if sender.send(MarketEvent::Update(candle)).is_err() {
                                                 return;
                                             }
                                         }
@@ -404,6 +423,15 @@ pub async fn run_market_feed(
                 let _ = sender.send(MarketEvent::Status(format!(
                     "WebSocket unavailable: {error}"
                 )));
+                // REST is independent of the WebSocket endpoint. Keep the chart
+                // populated even while Binance's streaming endpoint is unavailable.
+                if let Err(history_error) =
+                    send_history_snapshot(&client, &symbol, interval, &sender).await
+                {
+                    let _ = sender.send(MarketEvent::Error(format!(
+                        "history request failed while reconnecting: {history_error}"
+                    )));
+                }
             }
         }
 
@@ -477,6 +505,25 @@ mod tests {
         assert_eq!(existing.len(), 500);
         assert_eq!(existing.first().unwrap().open_time_ms, 300);
         assert_eq!(existing.last().unwrap().open_time_ms, 799);
+    }
+
+    #[test]
+    fn pending_stream_updates_are_flushed_after_the_history_event() {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        sender
+            .send(MarketEvent::Historical(vec![test_candle(1, 10.0)]))
+            .unwrap();
+        let mut pending = BTreeMap::new();
+        pending.insert(2, test_candle(2, 20.0));
+        flush_pending_updates(&sender, &mut pending);
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(MarketEvent::Historical(_))
+        ));
+        assert!(
+            matches!(receiver.try_recv(), Ok(MarketEvent::Update(candle)) if candle.open_time_ms == 2)
+        );
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]
