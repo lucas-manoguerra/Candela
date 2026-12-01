@@ -1,0 +1,18 @@
+﻿[package]
+name = "candela-gtk4-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "candela-gtk4-example"
+path = "src/main.rs"
+
+[dependencies]
+candela-chart = { path = "../.." }
+candela-example-support = { path = "../support" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk4 = "0.10"

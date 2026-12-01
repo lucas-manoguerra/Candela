@@ -18,7 +18,7 @@ Every desktop example uses the same initial defaults and layout:
 - **Timeframe:** `1m`, with `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `1d`, and `1w` options.
 - **Main area:** Candela candlestick chart with volume bars and price/time axes.
 - **Top toolbar:** symbol and timeframe selectors plus connection status.
-- **Right sidebar:** initially empty, at least 40 px wide.
+- **Right sidebar:** initially empty, approximately 64 px wide, resizable, with a 40 px minimum.
 - **Market data:** 500 historical klines from Binance public REST, followed by public WebSocket kline updates. Recent history is merged after reconnects, filling gaps and de-duplicating timestamps. No API key is required.
 
 The reusable transport and market-data types live in `support/`; toolkit projects should not reimplement Binance parsing or reconnect behavior.
@@ -29,7 +29,7 @@ The reusable transport and market-data types live in `support/`; toolkit project
 | --- | --- | --- |
 | egui / eframe | [`egui/`](egui/) | `cargo run --manifest-path examples/egui/Cargo.toml` |
 | iced | [`iced/`](iced/) | `cargo run --manifest-path examples/iced/Cargo.toml` |
-| GTK4 | planned | — |
+| GTK4 | [`gtk4/`](gtk4/) | `cargo run --manifest-path examples/gtk4/Cargo.toml` (Linux) |
 | Relm4 | planned | — |
 | Slint | planned | — |
 | Dioxus Desktop | planned | — |
@@ -39,6 +39,7 @@ From a clean machine with Rust installed, run and launch the egui project withou
 
 - **macOS / Linux:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example && candela-egui-example`
 - **PowerShell:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example; if ($LASTEXITCODE -eq 0) { candela-egui-example }`
+- **Linux (GTK4):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-gtk4-example && candela-gtk4-example`
 
 The Iced project uses the same pattern with the package and binary name `candela-iced-example`.
 
@@ -47,7 +48,7 @@ Local commands build and launch directly from the checkout. Each remote one-line
 ## Platform prerequisites
 
 - egui/eframe: no toolkit-specific system packages on supported desktop targets; a working graphics stack is required.
-- GTK4 and Relm4: native GTK 4 development/runtime libraries are required; exact installation steps will be documented with those projects.
+- GTK4 and Relm4: native GTK 4 development/runtime libraries are required (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-4-dev`). Both examples are initially supported on Linux.
 - Other toolkits: see each project's README for platform-specific prerequisites and MSRV.
 
 ## Binance endpoints
