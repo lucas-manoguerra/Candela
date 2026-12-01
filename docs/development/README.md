@@ -48,3 +48,7 @@ Before adding a public item, consider whether it belongs in the stable core, whe
 ## Code review
 
 See the [code review policy](code-review.md) for Candela-specific correctness and merge criteria, the [ChatGPT review prompt](chatgpt-code-review-prompt.md) for a reusable independent review request, and the [review report template](templates/code-review-report.md) for recording findings against an exact PR head SHA.
+
+## AI-assisted repository reviews
+
+Repository-specific Codex review instructions are maintained in the root [AGENTS.md](../../AGENTS.md), with security review guidance in [SECURITY.md](../../SECURITY.md). The full human and AI review policy is in [code-review.md](code-review.md), with a reusable [ChatGPT review prompt](chatgpt-code-review-prompt.md) and [review report template](templates/code-review-report.md).

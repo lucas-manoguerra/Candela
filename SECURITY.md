@@ -11,3 +11,15 @@ Do not report vulnerabilities in public issues. Use GitHub's private vulnerabili
 ## Scope
 
 Reports may include memory safety, denial of service, unsafe input handling, dependency vulnerabilities, and unintended data exposure. The crate forbids unsafe Rust at the crate root. Reports involving unsafe dependencies or attempts to weaken this policy are in scope.
+
+## Automated code-review guidance
+
+Automated reviewers (including Codex) should use this policy when inspecting changes that may affect security:
+
+- Treat the crate-level prohibition on unsafe Rust as a security invariant. Flag attempts to weaken it, newly introduced unsafe code, or dependencies whose unsafe behavior creates a credible memory-safety risk.
+- Inspect untrusted data boundaries, validation of timestamps and numeric values, allocation/iteration limits, integer overflow, panic/abort paths, and denial-of-service risks from adversarial or unusually large inputs.
+- Review dependency and build changes for provenance, known advisories, license/policy violations, feature activation, and unnecessary attack surface. Verify findings against current lockfile/configuration and available audit results.
+- Consider unintended disclosure through logs, diagnostics, examples, serialization, or error messages. Do not assume financial chart data is public or non-sensitive.
+- Report only reproducible, actionable security findings with affected code, preconditions, impact, and mitigation. Distinguish exploitable vulnerabilities from hardening suggestions and speculative concerns.
+- Do not attempt exploitation against live systems, access secrets, exfiltrate data, or include weaponized proof-of-concept details in public PR comments. Follow the private reporting process above for vulnerabilities that should not be disclosed publicly.
+- Security review does not replace dependency-audit CI, dependency review, tests, or maintainer triage. Check results for the exact PR head and state unavailable evidence explicitly.

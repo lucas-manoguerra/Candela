@@ -129,3 +129,7 @@ ChatGPT and other AI reviewers must:
 - [ChatGPT code review prompt](chatgpt-code-review-prompt.md)
 - [Review report template](templates/code-review-report.md)
 - [Development and validation guide](README.md)
+
+## Repository-native Codex review configuration
+
+When Codex repository review is enabled in ChatGPT, its repository instructions should be sourced from the root [`AGENTS.md`](../../AGENTS.md) and [`SECURITY.md`](../../SECURITY.md). Keep these files aligned with this policy. `AGENTS.md` supplies Candela architecture, parity, Rust, and review-workflow constraints; `SECURITY.md` supplies vulnerability scope and safe reporting guidance. The native automatic review is an additional signal, not a replacement for independent review of acceptance criteria and exact-head CI.
