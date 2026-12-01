@@ -678,6 +678,27 @@ impl ChartModel {
         self.series.iter()
     }
 
+    /// Returns the ordered whitespace timestamps registered for one series.
+    pub fn series_whitespace_points(&self, id: SeriesId) -> Option<&[i64]> {
+        self.series.whitespace_points(id)
+    }
+
+    /// Replaces the whitespace timestamps for a registered series.
+    ///
+    /// Whitespace points occupy logical time positions without producing price or
+    /// histogram geometry. They are included in the shared time scale used by axes
+    /// and renderer-neutral scenes.
+    pub fn set_series_whitespace_points<I>(
+        &mut self,
+        id: SeriesId,
+        timestamps: I,
+    ) -> Result<(), ChartModelError>
+    where
+        I: IntoIterator<Item = i64>,
+    {
+        self.series.set_whitespace_points(id, timestamps)?;
+        Ok(())
+    }
     /// Returns the shared logical time scale used by all registered series.
     pub fn time_scale(&self) -> &crate::time_scale::TimeScale {
         self.series.time_scale()

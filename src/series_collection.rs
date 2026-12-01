@@ -4,6 +4,7 @@ use crate::histogram::HistogramSeries;
 use crate::price_format::PriceFormat;
 use crate::series::{CandlestickPoint, CandlestickSeries, SeriesError, SeriesId};
 use crate::time_scale::TimeScale;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Errors returned when managing typed series and synchronized observations.
@@ -20,6 +21,11 @@ pub enum SeriesCollectionError {
         histogram_timestamp_ms: Option<i64>,
     },
     Series(SeriesError),
+    WhitespacePointsOutOfOrder {
+        previous_timestamp_ms: i64,
+        incoming_timestamp_ms: i64,
+    },
+    WhitespaceTimestampConflictsWithData(i64),
 }
 
 impl From<SeriesError> for SeriesCollectionError {
@@ -100,6 +106,7 @@ impl ChartSeriesRef<'_> {
 pub struct SeriesCollection {
     series: Vec<ChartSeries>,
     time_scale: TimeScale,
+    whitespace_points: BTreeMap<SeriesId, Vec<i64>>,
 }
 
 impl SeriesCollection {
@@ -132,6 +139,7 @@ impl SeriesCollection {
     pub fn remove_series(&mut self, id: SeriesId) -> Option<ChartSeries> {
         let index = self.series.iter().position(|series| series.id() == id)?;
         let removed = self.series.remove(index);
+        self.whitespace_points.remove(&id);
         self.rebuild_time_scale();
         Some(removed)
     }
@@ -192,6 +200,61 @@ impl SeriesCollection {
         self.series.is_empty()
     }
 
+    /// Returns the ordered whitespace timestamps registered for one series.
+    pub fn whitespace_points(&self, id: SeriesId) -> Option<&[i64]> {
+        self.whitespace_points.get(&id).map(Vec::as_slice)
+    }
+
+    /// Replaces the whitespace timestamps for a registered series.
+    /// Timestamps must be strictly increasing and cannot duplicate concrete observations.
+    pub fn set_whitespace_points<I>(
+        &mut self,
+        id: SeriesId,
+        timestamps: I,
+    ) -> Result<(), SeriesCollectionError>
+    where
+        I: IntoIterator<Item = i64>,
+    {
+        let series = self
+            .series(id)
+            .ok_or(SeriesCollectionError::UnknownSeriesId(id))?;
+        let mut points = Vec::new();
+        let mut previous = None;
+        for timestamp_ms in timestamps {
+            if let Some(previous_timestamp_ms) =
+                previous.filter(|previous| timestamp_ms <= *previous)
+            {
+                return Err(SeriesCollectionError::WhitespacePointsOutOfOrder {
+                    previous_timestamp_ms,
+                    incoming_timestamp_ms: timestamp_ms,
+                });
+            }
+            let conflicts = match series {
+                ChartSeriesRef::Candlestick(series) => series
+                    .points()
+                    .iter()
+                    .any(|point| point.timestamp_ms() == timestamp_ms),
+                ChartSeriesRef::Histogram(series) => series
+                    .points()
+                    .iter()
+                    .any(|point| point.timestamp_ms() == timestamp_ms),
+            };
+            if conflicts {
+                return Err(SeriesCollectionError::WhitespaceTimestampConflictsWithData(
+                    timestamp_ms,
+                ));
+            }
+            points.push(timestamp_ms);
+            previous = Some(timestamp_ms);
+        }
+        if points.is_empty() {
+            self.whitespace_points.remove(&id);
+        } else {
+            self.whitespace_points.insert(id, points);
+        }
+        self.rebuild_time_scale();
+        Ok(())
+    }
     pub fn time_scale(&self) -> &TimeScale {
         &self.time_scale
     }
@@ -201,6 +264,7 @@ impl SeriesCollection {
             return false;
         }
         self.series.clear();
+        self.whitespace_points.clear();
         self.time_scale = TimeScale::default();
         true
     }
@@ -244,6 +308,10 @@ impl SeriesCollection {
         if let ChartSeries::Histogram(series) = &mut self.series[histogram_index] {
             series.upsert(histogram_point);
         }
+        self.remove_whitespace_overlapping_data(candlestick_id);
+
+        self.remove_whitespace_overlapping_data(histogram_id);
+
         self.update_shared_time_scale(
             candlestick_timestamp_ms,
             timestamp_exists,
@@ -315,6 +383,10 @@ impl SeriesCollection {
         if let ChartSeries::Histogram(series) = &mut self.series[histogram_index] {
             series.update_last(histogram_point)?;
         }
+        self.remove_whitespace_overlapping_data(candlestick_id);
+
+        self.remove_whitespace_overlapping_data(histogram_id);
+
         self.update_shared_time_scale(
             candlestick_timestamp_ms,
             timestamp_exists,
@@ -396,6 +468,8 @@ impl SeriesCollection {
 
         self.series[candlestick_index] = ChartSeries::Candlestick(candlestick_replacement);
         self.series[histogram_index] = ChartSeries::Histogram(histogram_replacement);
+        self.remove_whitespace_overlapping_data(candlestick_id);
+        self.remove_whitespace_overlapping_data(histogram_id);
         self.rebuild_time_scale();
         Ok(())
     }
@@ -428,6 +502,7 @@ impl SeriesCollection {
             })
             .ok_or(SeriesCollectionError::UnknownSeriesId(id))?;
         series.replace_all(points)?;
+        self.remove_whitespace_overlapping_data(id);
         self.rebuild_time_scale();
         Ok(())
     }
@@ -449,6 +524,7 @@ impl SeriesCollection {
             })
             .ok_or(SeriesCollectionError::UnknownSeriesId(id))?;
         series.replace_all(points)?;
+        self.remove_whitespace_overlapping_data(id);
         self.rebuild_time_scale();
         Ok(())
     }
@@ -481,6 +557,7 @@ impl SeriesCollection {
             })
             .ok_or(SeriesCollectionError::UnknownSeriesId(id))?;
         series.upsert(point);
+        self.remove_whitespace_overlapping_data(id);
         if !timestamp_exists {
             self.rebuild_time_scale();
         }
@@ -507,6 +584,7 @@ impl SeriesCollection {
             })
             .ok_or(SeriesCollectionError::UnknownSeriesId(id))?;
         series.upsert(point);
+        self.remove_whitespace_overlapping_data(id);
         if !timestamp_exists {
             self.rebuild_time_scale();
         }
@@ -542,6 +620,7 @@ impl SeriesCollection {
             })
             .ok_or(SeriesCollectionError::UnknownSeriesId(id))?;
         series.update_last(point)?;
+        self.remove_whitespace_overlapping_data(id);
         self.update_shared_time_scale(timestamp_ms, timestamp_exists, last_shared_timestamp);
         Ok(())
     }
@@ -567,6 +646,7 @@ impl SeriesCollection {
             })
             .ok_or(SeriesCollectionError::UnknownSeriesId(id))?;
         series.update_last(point)?;
+        self.remove_whitespace_overlapping_data(id);
         self.update_shared_time_scale(timestamp_ms, timestamp_exists, last_shared_timestamp);
         Ok(())
     }
@@ -587,9 +667,34 @@ impl SeriesCollection {
         }
     }
 
+    fn remove_whitespace_overlapping_data(&mut self, id: SeriesId) {
+        let data_timestamps = match self.series(id) {
+            Some(ChartSeriesRef::Candlestick(series)) => series
+                .points()
+                .iter()
+                .map(|point| point.timestamp_ms())
+                .collect::<BTreeSet<_>>(),
+            Some(ChartSeriesRef::Histogram(series)) => series
+                .points()
+                .iter()
+                .map(|point| point.timestamp_ms())
+                .collect::<BTreeSet<_>>(),
+            None => return,
+        };
+        if let Some(whitespace) = self.whitespace_points.get_mut(&id) {
+            whitespace.retain(|timestamp_ms| !data_timestamps.contains(timestamp_ms));
+            if whitespace.is_empty() {
+                self.whitespace_points.remove(&id);
+            }
+        }
+    }
     fn rebuild_time_scale(&mut self) {
-        self.time_scale
-            .rebuild_from_series(self.series.iter().map(ChartSeries::timestamps));
+        self.time_scale.rebuild(
+            self.series
+                .iter()
+                .flat_map(ChartSeries::timestamps)
+                .chain(self.whitespace_points.values().flatten().copied()),
+        );
     }
 }
 
