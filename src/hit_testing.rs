@@ -226,14 +226,38 @@ impl PaneHitTestContext<'_> {
 /// Semantic category of the chart object selected by hit testing.
 #[allow(missing_docs)]
 pub enum HitKind {
-    Candle { index: usize },
-    Series { series_id: HitSeriesId },
-    Drawing { drawing_id: HitDrawingId },
-    Marker { marker_id: HitMarkerId },
-    PriceLine { price: f64 },
-    Crosshair { axis: HitAxis },
-    AxisLabel { axis: HitAxis, label: String },
-    Overlay { overlay_id: HitOverlayId },
+    Candle {
+        index: usize,
+    },
+    Series {
+        series_id: HitSeriesId,
+    },
+    Drawing {
+        drawing_id: HitDrawingId,
+    },
+    Marker {
+        marker_id: HitMarkerId,
+    },
+    SeriesMarker {
+        series_id: crate::series::SeriesId,
+        marker_id: Option<String>,
+        collection_index: usize,
+        timestamp_ms: i64,
+        logical_index: usize,
+    },
+    PriceLine {
+        price: f64,
+    },
+    Crosshair {
+        axis: HitAxis,
+    },
+    AxisLabel {
+        axis: HitAxis,
+        label: String,
+    },
+    Overlay {
+        overlay_id: HitOverlayId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -522,9 +546,9 @@ pub use hit_tester::{
     HitTesterResult, PriceAxisMarkerRenderHitTest, PriceLineRenderHitTest,
     SceneCrosshairLabelHitTestCandidates, SceneCrosshairLineHitTestCandidates,
     SceneHitTestCandidates, ScenePriceAxisMarkerHitTestCandidates, ScenePriceLineHitTestCandidates,
-    SceneVolumeHitTestCandidates, VolumeRenderHitTest, hit_test_all, hit_test_all_in_pane,
-    hit_test_all_volume_objects, hit_test_objects, hit_test_objects_in_pane,
-    hit_test_volume_objects,
+    SceneSeriesMarkerHitTestCandidates, SceneVolumeHitTestCandidates, SeriesMarkerRenderHitTest,
+    VolumeRenderHitTest, hit_test_all, hit_test_all_in_pane, hit_test_all_volume_objects,
+    hit_test_objects, hit_test_objects_in_pane, hit_test_volume_objects,
 };
 pub use r#trait::HitTestable;
 

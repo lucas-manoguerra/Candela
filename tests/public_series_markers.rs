@@ -1,10 +1,15 @@
 use candela_chart::RenderColor;
 use candela_chart::chart_model::ChartModelError;
 use candela_chart::histogram::{HistogramPoint, HistogramSeries};
+use candela_chart::hit_testing::{HitKind, HitTestContext, SceneSeriesMarkerHitTestCandidates};
+use candela_chart::horizontal_viewport::HorizontalViewport;
 use candela_chart::layout::ChartLayout;
-use candela_chart::scene::{ChartScene, ChartSceneConfig, SeriesMarkerRender};
+use candela_chart::scene::{
+    ChartScene, ChartSceneConfig, ChartViewportSnapshot, SeriesMarkerRender,
+};
 use candela_chart::series::{CandlestickPoint, CandlestickSeries, SeriesId};
 use candela_chart::time_point::TimePoint;
+use candela_chart::vertical_viewport::VerticalViewport;
 use candela_chart::{
     ChartModel, SeriesMarker, SeriesMarkerPosition, SeriesMarkerShape, SeriesMarkerTextMetrics,
     SeriesMarkerZOrder, SeriesMarkersOptions,
@@ -141,4 +146,73 @@ fn public_scene_api_exposes_renderer_neutral_series_marker_anchors() {
     assert_eq!(label.width, 32.0);
     assert_eq!(label.height, 12.0);
     assert_eq!(label.x, measured_marker.x - 16.0);
+}
+
+#[test]
+fn public_scene_marker_hit_testing_returns_marker_identity_and_market_coordinates() {
+    let candle_id = SeriesId::new(705);
+    let volume_id = SeriesId::new(706);
+    let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+    let mut candles = CandlestickSeries::new(candle_id);
+    candles
+        .replace_all([CandlestickPoint::new(time, 10.0, 14.0, 8.0, 12.0).unwrap()])
+        .unwrap();
+    let mut volume = HistogramSeries::new(volume_id);
+    volume
+        .replace_all([HistogramPoint::new(time, 500.0).unwrap()])
+        .unwrap();
+    let mut model = ChartModel::new();
+    model.add_series(candles).unwrap();
+    model.add_histogram_series(volume).unwrap();
+    assert!(
+        model
+            .vertical_viewport_for_series_mut(candle_id)
+            .update_auto_range(0.0, 20.0)
+    );
+    model
+        .set_series_markers(
+            candle_id,
+            [SeriesMarker::new(
+                time.open_time_ms(),
+                SeriesMarkerPosition::InBar,
+                SeriesMarkerShape::Square,
+                RenderColor::GREEN,
+                None,
+            )
+            .unwrap()
+            .with_id("public-hit")
+            .with_text("Entry")],
+        )
+        .unwrap();
+
+    let scene =
+        ChartScene::from_model(&model, candle_id, volume_id, ChartSceneConfig::default()).unwrap();
+    let layout = ChartLayout::compute(640.0, 480.0);
+    let layer = scene.build_series_layer(&layout);
+    let marker = layer.series_markers.first().unwrap();
+    let candidates = SceneSeriesMarkerHitTestCandidates::new(&layer, 0.0).unwrap();
+    let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), VerticalViewport::new());
+    let context = HitTestContext::new_for_pane(
+        &viewport,
+        &layout,
+        marker.pane_id,
+        f64::from(marker.x),
+        f64::from(marker.glyph_y),
+        1,
+    )
+    .unwrap();
+    let hit = candidates.hit_test(&context).unwrap().hit;
+    assert_eq!(
+        hit.kind,
+        HitKind::SeriesMarker {
+            series_id: candle_id,
+            marker_id: Some("public-hit".to_owned()),
+            collection_index: 0,
+            timestamp_ms: time.open_time_ms(),
+            logical_index: 0,
+        }
+    );
+    assert_eq!(hit.data_point.index, 0.0);
+    assert_eq!(hit.data_point.price, 12.0);
+    assert_eq!(hit.distance, 0.0);
 }
