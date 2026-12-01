@@ -1270,21 +1270,8 @@ impl<'a> ChartScene<'a> {
             for (axis_index, target, side) in axis_targets {
                 let series_id = match target {
                     Some(series_id) => *series_id,
-                    None => match model
-                        .series()
-                        .iter()
-                        .filter(|series| {
-                            model.pane_for_series(series.id()) == pane_id
-                                && model.price_scales().scale_for_series(series.id()).is_none()
-                                && model.price_axis_side_for_series(series.id()) == side
-                        })
-                        .min_by_key(|series| {
-                            model
-                                .series()
-                                .series_order(series.id())
-                                .unwrap_or(usize::MAX)
-                        }) {
-                        Some(series) => series.id(),
+                    None => match model.default_price_axis_series_for_pane(pane_id, side) {
+                        Some(series_id) => series_id,
                         None => continue,
                     },
                 };

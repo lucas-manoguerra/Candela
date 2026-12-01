@@ -50,11 +50,14 @@ pub mod time_point;
 pub mod time_scale;
 pub mod vertical_viewport;
 
-/// Core chart state and model validation errors.
-pub use chart_model::{ChartModel, ChartModelError};
+/// Core chart state, model validation errors, and resolved price-axis targets.
+pub use chart_model::{ChartModel, ChartModelError, PriceAxisTarget};
 
 /// Chart-space and screen-space point types and visible index ranges.
 pub use coordinates::{ChartPoint, DataPoint, ScreenPoint, VisibleRange};
+
+/// Screen-space hit on a visible left or right price-axis column.
+pub use layout::PriceAxisHit;
 
 /// Locale configuration and date/time formatting options.
 pub use localization::{ChartLocalization, LocalizationOptions};
