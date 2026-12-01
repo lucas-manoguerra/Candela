@@ -7,7 +7,9 @@ use candela_chart::{
     scene::RenderLayer,
     series::{CandlestickSeries, SeriesId},
 };
-use candela_example_support::{Interval, MarketCandle, MarketEvent, run_market_feed};
+use candela_example_support::{
+    Interval, MarketCandle, MarketEvent, merge_history, run_market_feed,
+};
 use futures_util::{Stream, stream};
 use iced::widget::canvas::{self, Frame, Path, Program, Stroke};
 use iced::{
@@ -63,7 +65,7 @@ impl TradingExample {
                 }
             }
             Message::Market(MarketEvent::Historical(candles)) => {
-                self.candles = candles;
+                merge_history(&mut self.candles, candles);
                 self.status = format!("{} candles | waiting for live stream", self.candles.len());
             }
             Message::Market(MarketEvent::Update(candle)) => {

@@ -31,7 +31,7 @@ The remote command becomes available after this project is merged into the defau
 - Candlestick and volume geometry from `candela-chart`, drawn through Iced Canvas.
 - A right-hand empty panel with a 64 px minimum width.
 - 500 historical candles from Binance REST followed by live kline updates over WebSocket.
-- Subscription cancellation and reconnect handling when the selected market changes.
+- Subscription cancellation and reconnect handling when the selected market changes. Recent history is merged after reconnects to fill gaps and de-duplicate timestamps.
 
 No Binance API key is required. The example only reads public market data; it does not access accounts or place orders.
 
