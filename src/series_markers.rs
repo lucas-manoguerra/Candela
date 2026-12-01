@@ -278,6 +278,63 @@ impl SeriesMarkers {
         self.options
     }
 
+    /// Calculates the upstream v5.3.0 pixel margins required by this collection.
+    ///
+    /// The returned tuple is above/below. Empty collections return None;
+    /// price-relative positions do not reserve bar-edge margins.
+    pub fn auto_scale_margins(&self, bar_spacing: f64) -> Option<(f64, f64)> {
+        if !self.options.auto_scale
+            || self.markers.is_empty()
+            || !bar_spacing.is_finite()
+            || bar_spacing <= 0.0
+        {
+            return None;
+        }
+
+        let clamped_spacing = bar_spacing.clamp(12.0, 30.0);
+        let odd = |value: f64| {
+            let rounded = value.ceil();
+            if rounded % 2.0 == 0.0 {
+                rounded + 1.0
+            } else {
+                rounded
+            }
+        };
+        let even = |value: f64| {
+            let rounded = value.ceil();
+            if rounded % 2.0 == 0.0 {
+                rounded
+            } else {
+                rounded + 1.0
+            }
+        };
+        let shape_margin = odd(clamped_spacing * 0.1).max(3.0);
+        let marker_height = even(odd(clamped_spacing));
+        let margin = marker_height * 1.5 + shape_margin * 2.0;
+
+        let has_above = self
+            .markers
+            .iter()
+            .any(|marker| marker.position == SeriesMarkerPosition::AboveBar);
+        let has_below = self
+            .markers
+            .iter()
+            .any(|marker| marker.position == SeriesMarkerPosition::BelowBar);
+        let has_in_bar = self
+            .markers
+            .iter()
+            .any(|marker| marker.position == SeriesMarkerPosition::InBar);
+        let adjusted = |has_side: bool| {
+            if has_side {
+                margin
+            } else if has_in_bar {
+                (margin / 2.0).ceil()
+            } else {
+                0.0
+            }
+        };
+        Some((adjusted(has_above), adjusted(has_below)))
+    }
     /// Replaces the shared options for this marker collection.
     pub fn set_options(&mut self, options: SeriesMarkersOptions) {
         self.options = options;
@@ -523,6 +580,65 @@ mod tests {
         let markers = model.series_markers(id).unwrap();
         assert!(markers.markers().is_empty());
         assert_eq!(markers.options(), options);
+    }
+    #[test]
+    fn autoscale_margins_match_upstream_positions_and_spacing_rounding() {
+        let collection = |positions: &[SeriesMarkerPosition]| {
+            let mut markers = SeriesMarkers::new();
+            markers.set_markers(
+                positions
+                    .iter()
+                    .map(|position| marker(1, *position).unwrap()),
+            );
+            markers
+        };
+
+        assert_eq!(collection(&[]).auto_scale_margins(20.0), None);
+        assert_eq!(
+            collection(&[SeriesMarkerPosition::AtPriceTop]).auto_scale_margins(20.0),
+            Some((0.0, 0.0))
+        );
+        assert_eq!(
+            collection(&[SeriesMarkerPosition::AboveBar]).auto_scale_margins(20.0),
+            Some((39.0, 0.0))
+        );
+        assert_eq!(
+            collection(&[SeriesMarkerPosition::BelowBar]).auto_scale_margins(20.0),
+            Some((0.0, 39.0))
+        );
+        assert_eq!(
+            collection(&[SeriesMarkerPosition::InBar]).auto_scale_margins(20.0),
+            Some((20.0, 20.0))
+        );
+        assert_eq!(
+            collection(&[
+                SeriesMarkerPosition::AboveBar,
+                SeriesMarkerPosition::BelowBar,
+                SeriesMarkerPosition::AtPriceMiddle
+            ])
+            .auto_scale_margins(20.0),
+            Some((39.0, 39.0))
+        );
+        assert_eq!(
+            collection(&[SeriesMarkerPosition::AboveBar]).auto_scale_margins(0.0),
+            None
+        );
+        assert_eq!(
+            collection(&[SeriesMarkerPosition::AboveBar]).auto_scale_margins(100.0),
+            Some((54.0, 0.0))
+        );
+        assert_eq!(
+            collection(&[SeriesMarkerPosition::InBar]).auto_scale_margins(12.0),
+            Some((14.0, 14.0))
+        );
+    }
+
+    #[test]
+    fn autoscale_margins_respect_disabled_option() {
+        let mut collection = SeriesMarkers::new();
+        collection.set_markers([marker(1, SeriesMarkerPosition::AboveBar).unwrap()]);
+        collection.set_options(SeriesMarkersOptions::new().with_auto_scale(false));
+        assert_eq!(collection.auto_scale_margins(20.0), None);
     }
     #[test]
     fn chart_model_rejects_unknown_series_without_mutating_marker_state() {

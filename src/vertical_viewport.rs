@@ -14,6 +14,8 @@ pub struct VerticalViewport {
     auto_scale: bool,
     top_margin: f64,
     bottom_margin: f64,
+    marker_top_margin: f64,
+    marker_bottom_margin: f64,
     inverted: bool,
     locked: bool,
     scale_type: PriceScaleType,
@@ -57,6 +59,8 @@ impl VerticalViewport {
             auto_scale: true,
             top_margin: Self::DEFAULT_MARGIN,
             bottom_margin: Self::DEFAULT_MARGIN,
+            marker_top_margin: 0.0,
+            marker_bottom_margin: 0.0,
             inverted: false,
             locked: false,
             scale_type: PriceScaleType::Linear,
@@ -199,9 +203,17 @@ impl VerticalViewport {
         }
         let midpoint = self.center
             - if self.inverted {
-                (self.bottom_margin - self.top_margin) * self.range / (2.0 * self.zoom)
+                (self.bottom_margin + self.marker_bottom_margin
+                    - self.top_margin
+                    - self.marker_top_margin)
+                    * self.range
+                    / (2.0 * self.zoom)
             } else {
-                (self.top_margin - self.bottom_margin) * self.range / (2.0 * self.zoom)
+                (self.top_margin + self.marker_top_margin
+                    - self.bottom_margin
+                    - self.marker_bottom_margin)
+                    * self.range
+                    / (2.0 * self.zoom)
             };
         self.inverted = inverted;
         if self.auto_scale {
@@ -228,6 +240,42 @@ impl VerticalViewport {
         Ok(())
     }
 
+    /// Sets additional marker margins in pixels for a pane of the supplied height.
+    ///
+    /// These margins are separate from user-configured proportional margins, so
+    /// recalculation can safely remove or replace marker collections without drift.
+    pub fn set_marker_margins_px(&mut self, above: f64, below: f64, pane_height: f64) -> bool {
+        if !above.is_finite()
+            || !below.is_finite()
+            || !pane_height.is_finite()
+            || above < 0.0
+            || below < 0.0
+            || pane_height <= 0.0
+        {
+            return false;
+        }
+        let (old_top, old_bottom) = if self.inverted {
+            (
+                self.bottom_margin + self.marker_bottom_margin,
+                self.top_margin + self.marker_top_margin,
+            )
+        } else {
+            (
+                self.top_margin + self.marker_top_margin,
+                self.bottom_margin + self.marker_bottom_margin,
+            )
+        };
+        let midpoint = self.center - (old_top - old_bottom) * self.range / (2.0 * self.zoom);
+        self.marker_top_margin = (above / pane_height).min(Self::MAX_MARGIN - self.top_margin);
+        self.marker_bottom_margin =
+            (below / pane_height).min(Self::MAX_MARGIN - self.bottom_margin);
+        if self.auto_scale {
+            self.zoom = self.auto_zoom();
+            self.center = self.auto_center(midpoint, self.range, self.zoom);
+            self.offset = 0.0;
+        }
+        true
+    }
     /// Sets the positive finite reference price for percentage mode.
     pub fn set_percentage_base(&mut self, base: f64) -> Result<(), VerticalViewportError> {
         if !base.is_finite() || base <= 0.0 {
@@ -381,12 +429,19 @@ impl VerticalViewport {
     }
 
     fn auto_zoom(&self) -> f64 {
-        (1.0 - self.top_margin - self.bottom_margin).clamp(self.min_zoom, self.max_zoom)
+        (1.0 - self.top_margin
+            - self.marker_top_margin
+            - self.bottom_margin
+            - self.marker_bottom_margin)
+            .clamp(self.min_zoom, self.max_zoom)
     }
 
     fn auto_center(&self, midpoint: f64, range: f64, zoom: f64) -> f64 {
         let (top, bottom) = if self.inverted {
-            (self.bottom_margin, self.top_margin)
+            (
+                self.bottom_margin + self.marker_bottom_margin,
+                self.top_margin + self.marker_top_margin,
+            )
         } else {
             (self.top_margin, self.bottom_margin)
         };
@@ -422,6 +477,22 @@ impl Default for VerticalViewport {
 mod tests {
     use super::*;
 
+    #[test]
+    fn marker_pixel_margins_preserve_asymmetric_alignment_when_inverted() {
+        let mut viewport = VerticalViewport::new();
+        viewport.set_reference(100.0, 50.0);
+        assert!(viewport.set_marker_margins_px(40.0, 0.0, 200.0));
+        assert!((viewport.zoom() - 0.7).abs() < 1e-12);
+        let (range, center) = viewport.reference();
+        let midpoint_before = center - (0.25 - 0.05) * range / (2.0 * viewport.zoom());
+        viewport.set_inverted(true);
+        let (_, inverted_center) = viewport.reference();
+        let midpoint_after = inverted_center - (0.05 - 0.25) * range / (2.0 * viewport.zoom());
+        assert!((midpoint_before - midpoint_after).abs() < 1e-12);
+        assert_eq!(viewport.margins(), (0.05, 0.05));
+        assert!(viewport.set_marker_margins_px(0.0, 0.0, 200.0));
+        assert!((viewport.zoom() - 0.9).abs() < 1e-12);
+    }
     #[test]
     fn changing_inversion_preserves_auto_scale_margin_alignment() {
         let mut viewport = VerticalViewport::new();
