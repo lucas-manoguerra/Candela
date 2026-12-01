@@ -437,11 +437,13 @@ impl HistogramRenderHitTest {
 
 impl HitTestable for HistogramRenderHitTest {
     fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        let pane_id = ctx.layout.pane_id_at_y(ctx.screen_y)?;
+        let pane_rect = ctx.layout.pane_rect(pane_id)?;
         self.hit_test_at(
             ctx.screen_x,
             ctx.screen_y,
-            ctx.cursor_to_data()?,
-            ctx.layout.plot,
+            ctx.cursor_to_data_for_series(crate::series::SeriesId::new(self.series_id.0))?,
+            pane_rect,
         )
     }
 
@@ -450,7 +452,7 @@ impl HitTestable for HistogramRenderHitTest {
         self.hit_test_at(
             legacy.screen_x,
             legacy.screen_y,
-            ctx.cursor_to_data()?,
+            ctx.cursor_to_data_for_series(crate::series::SeriesId::new(self.series_id.0))?,
             ctx.plot_rect(),
         )
     }
@@ -1331,18 +1333,35 @@ impl SceneHitTestObject {
 impl HitTestable for SceneHitTestObject {
     fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
         match self {
-            Self::Candlestick { series_id, adapter } => adapter
-                .hit_test(ctx)
-                .map(|hit| Self::with_series_identity(hit, *series_id)),
+            Self::Candlestick { series_id, adapter } => {
+                let pane_id = ctx.layout.pane_id_at_y(ctx.screen_y)?;
+                let pane_rect = ctx.layout.pane_rect(pane_id)?;
+                adapter
+                    .hit_test_at(
+                        ctx.screen_x,
+                        ctx.screen_y,
+                        ctx.cursor_to_data_for_series(crate::series::SeriesId::new(series_id.0))?,
+                        pane_rect,
+                    )
+                    .map(|hit| Self::with_series_identity(hit, *series_id))
+            }
             Self::Histogram(adapter) => adapter.hit_test(ctx),
         }
     }
 
     fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
         match self {
-            Self::Candlestick { series_id, adapter } => adapter
-                .hit_test_in_pane(ctx)
-                .map(|hit| Self::with_series_identity(hit, *series_id)),
+            Self::Candlestick { series_id, adapter } => {
+                let legacy = ctx.hit_test_context();
+                adapter
+                    .hit_test_at(
+                        legacy.screen_x,
+                        legacy.screen_y,
+                        ctx.cursor_to_data_for_series(crate::series::SeriesId::new(series_id.0))?,
+                        ctx.plot_rect(),
+                    )
+                    .map(|hit| Self::with_series_identity(hit, *series_id))
+            }
             Self::Histogram(adapter) => adapter.hit_test_in_pane(ctx),
         }
     }
@@ -4048,5 +4067,152 @@ mod scene_crosshair_line_tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod series_specific_viewport_hit_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::pane::PaneCollection;
+    use crate::rendering::RenderColor;
+    use crate::scene::{ChartViewportSnapshot, HistogramRenderLayer, SeriesRenderLayer};
+    use crate::series::SeriesId;
+    use crate::vertical_viewport::VerticalViewport;
+
+    #[test]
+    fn candlestick_and_histogram_hits_use_their_own_assigned_price_scales() {
+        let pane_id = PaneId::new(77);
+        let candle_id = SeriesId::new(701);
+        let histogram_id = SeriesId::new(702);
+
+        let mut panes = PaneCollection::new();
+        panes.add_pane(pane_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            800.0,
+            600.0,
+            0,
+            1,
+            panes.panes(),
+        );
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() / 2.0;
+        let y = pane.top + pane.height() / 2.0;
+
+        let mut primary_viewport = VerticalViewport::new();
+        primary_viewport.update_auto_range(100.0, 200.0);
+        let mut active_pane_viewport = VerticalViewport::new();
+        active_pane_viewport.update_auto_range(40.0, 60.0);
+        let mut candle_viewport = VerticalViewport::new();
+        assert!(candle_viewport.set_reference(10.0, 20.0));
+        let mut histogram_viewport = VerticalViewport::new();
+        assert!(histogram_viewport.set_reference(100.0, 200.0));
+
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), primary_viewport)
+            .with_pane_vertical_viewports([(pane_id, active_pane_viewport)])
+            .with_series_vertical_viewports([
+                (candle_id, candle_viewport),
+                (histogram_id, histogram_viewport),
+            ]);
+
+        let candle = CandleRender {
+            index: 42,
+            open_y: (y - 2.0) as f32,
+            high_y: (y - 8.0) as f32,
+            low_y: (y + 8.0) as f32,
+            close_y: (y + 2.0) as f32,
+            center_x: x as f32,
+            body_width: 8.0,
+            wick_width: 2.0,
+            color: RenderColor::GREEN,
+            volume: 0.0,
+        };
+        let histogram = HistogramBarRender {
+            index: 42,
+            center_x: x as f32,
+            top_y: (y - 8.0) as f32,
+            bottom_y: (y + 8.0) as f32,
+            width: 8.0,
+            color: RenderColor::RED,
+        };
+        let layer = RenderLayer {
+            series: vec![SeriesRenderLayer {
+                series_id: candle_id,
+                pane_id,
+                price_scale_id: None,
+                z_order: 0,
+                candles: vec![candle],
+            }],
+            histogram_series: vec![HistogramRenderLayer {
+                series_id: histogram_id,
+                pane_id,
+                price_scale_id: None,
+                z_order: 1,
+                bars: vec![histogram],
+            }],
+            ..RenderLayer::default()
+        };
+        let candidates = SceneHitTestCandidates::new(&layer, 1.0).unwrap();
+
+        let pane_context =
+            HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let pane_hits = candidates.hit_test_all(&pane_context);
+        assert_eq!(pane_hits.len(), 2);
+        let candle_hit = pane_hits
+            .iter()
+            .find(|hit| {
+                hit.kind
+                    == HitKind::Series {
+                        series_id: HitSeriesId(candle_id.value()),
+                    }
+            })
+            .unwrap();
+        let histogram_hit = pane_hits
+            .iter()
+            .find(|hit| {
+                hit.kind
+                    == HitKind::Series {
+                        series_id: HitSeriesId(histogram_id.value()),
+                    }
+            })
+            .unwrap();
+        let expected_candle_price = candle_viewport
+            .coordinate_to_value(y - pane.top, 0.0, pane.height())
+            .unwrap();
+        let expected_histogram_price = histogram_viewport
+            .coordinate_to_value(y - pane.top, 0.0, pane.height())
+            .unwrap();
+        assert!((candle_hit.data_point.price - expected_candle_price).abs() < 1e-9);
+        assert!((histogram_hit.data_point.price - expected_histogram_price).abs() < 1e-9);
+        assert_ne!(candle_hit.data_point.price, histogram_hit.data_point.price);
+
+        let legacy_context = HitTestContext::new(&viewport, &layout, x, y, 100);
+        let legacy_hits = candidates
+            .objects
+            .iter()
+            .filter_map(|object| object.object().hit_test(&legacy_context))
+            .collect::<Vec<_>>();
+        assert_eq!(legacy_hits.len(), 2);
+        let legacy_candle = legacy_hits
+            .iter()
+            .find(|hit| {
+                hit.kind
+                    == HitKind::Series {
+                        series_id: HitSeriesId(candle_id.value()),
+                    }
+            })
+            .unwrap();
+        let legacy_histogram = legacy_hits
+            .iter()
+            .find(|hit| {
+                hit.kind
+                    == HitKind::Series {
+                        series_id: HitSeriesId(histogram_id.value()),
+                    }
+            })
+            .unwrap();
+        assert!((legacy_candle.data_point.price - expected_candle_price).abs() < 1e-9);
+        assert!((legacy_histogram.data_point.price - expected_histogram_price).abs() < 1e-9);
     }
 }

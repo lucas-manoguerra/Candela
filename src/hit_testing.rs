@@ -136,6 +136,40 @@ impl<'a> HitTestContext<'a> {
             price,
         })
     }
+    fn cursor_to_data_in_rect_for_series(
+        &self,
+        plot: Rect,
+        pane_id: PaneId,
+        series_id: crate::series::SeriesId,
+    ) -> Option<DataPoint> {
+        if self.candle_count == 0 || !self.is_inside_rect(plot) {
+            return None;
+        }
+        let rel_x = self.screen_x - plot.left;
+        let rel_y = self.screen_y - plot.top;
+        let index = self
+            .viewport
+            .screen_to_logical(rel_x, self.candle_count.checked_sub(1), plot.width())
+            .round();
+        let series_viewport = self
+            .viewport
+            .vertical_viewport_for_series(series_id, pane_id);
+        let price = series_viewport.coordinate_to_value(rel_y, 0.0, plot.height())?;
+        Some(DataPoint {
+            index: index.clamp(0.0, self.candle_count as f64 - 1.0),
+            price,
+        })
+    }
+
+    /// Converts the pointer through the viewport assigned to a series in the pane under it.
+    pub fn cursor_to_data_for_series(
+        &self,
+        series_id: crate::series::SeriesId,
+    ) -> Option<DataPoint> {
+        let pane_id = self.layout.pane_id_at_y(self.screen_y)?;
+        let plot = self.layout.pane_rect(pane_id)?;
+        self.cursor_to_data_in_rect_for_series(plot, pane_id, series_id)
+    }
 }
 
 /// Hit-test context whose bounds and vertical mapping are scoped to one pane.
@@ -177,6 +211,14 @@ impl PaneHitTestContext<'_> {
     pub fn cursor_to_data(&self) -> Option<DataPoint> {
         self.context
             .cursor_to_data_in_rect_for_pane(self.plot_rect, self.pane_id)
+    }
+    /// Converts the pointer using the viewport assigned to a series in this pane.
+    pub fn cursor_to_data_for_series(
+        &self,
+        series_id: crate::series::SeriesId,
+    ) -> Option<DataPoint> {
+        self.context
+            .cursor_to_data_in_rect_for_series(self.plot_rect, self.pane_id, series_id)
     }
 }
 
