@@ -16,7 +16,7 @@ This roadmap describes project milestones, not guaranteed delivery dates.
 - [ ] Track every supported upstream v5.3.0 behavior with an explicit parity issue.
 - [x] Integrate calendar-aware weighted tick selection and collision-aware time-axis spacing.
 - [ ] Complete renderer-measured time-label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
-- [ ] Complete pane lifecycle and multiple-pane composition (model registry, series assignment, weighted pane rectangles, and independent per-pane vertical viewports are implemented; pane-aware axis and renderer integration remain).
+- [ ] Complete pane lifecycle and multiple-pane composition (model registry, series assignment, weighted pane rectangles, and independent per-pane vertical viewports are implemented; pane-aware axes, autoscale aggregation, and crosshair/grid composition remain).
 - [ ] Complete price-scale and overlay behavior, including independent histogram rendering and remaining series-specific scale semantics.
 - [ ] Complete crosshair, marker, and series option semantics.
 - [ ] Add remaining upstream series types and extension contracts.
