@@ -1,5 +1,7 @@
 //! Chart plot, axis, volume, and time-axis layout geometry.
 
+use crate::pane::{Pane, PaneId};
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 /// Axis-aligned rectangle with edges expressed in screen pixels.
 #[allow(missing_docs)]
@@ -46,7 +48,11 @@ impl Rect {
 /// Layout rectangle and stable index for an additional chart pane.
 #[allow(missing_docs)]
 pub struct PaneRect {
+    /// Stable identity of the pane represented by this rectangle.
+    pub pane_id: PaneId,
+    /// Zero-based position in the ordered pane collection.
     pub index: usize,
+    /// Screen-space rectangle allocated to the pane.
     pub rect: Rect,
 }
 
@@ -66,6 +72,66 @@ pub struct ChartLayout {
 }
 
 impl ChartLayout {
+    /// Computes chart geometry and allocates the plot vertically across registered panes.
+    ///
+    /// The primary pane remains represented by [`Self::plot`]. Additional panes are exposed
+    /// through [`Self::additional_panes`] in the same order as `panes`. The plot rectangle
+    /// remains the bounding rectangle of the complete pane stack so existing axis, volume,
+    /// time-axis, and single-pane consumers retain their established geometry.
+    ///
+    /// Returns an empty layout when no panes are supplied, a pane has an invalid weight, or
+    /// the available plot height cannot provide at least 16 pixels to every pane.
+    pub fn compute_with_panes(full_width: f64, full_height: f64, panes: &[Pane]) -> Self {
+        if panes.is_empty()
+            || panes
+                .iter()
+                .any(|pane| !pane.height_weight().is_finite() || pane.height_weight() <= 0.0)
+        {
+            return Self::empty();
+        }
+
+        let mut layout = Self::compute(full_width, full_height);
+        if !layout.is_valid() {
+            return layout;
+        }
+
+        let minimum_pane_height = 16.0;
+        let total_height = layout.plot.height();
+        if total_height < minimum_pane_height * panes.len() as f64 {
+            return Self::empty();
+        }
+
+        let total_weight: f64 = panes.iter().map(|pane| pane.height_weight()).sum();
+        if !total_weight.is_finite() || total_weight <= 0.0 {
+            return Self::empty();
+        }
+
+        let mut top = layout.plot.top;
+        let mut additional_panes = Vec::with_capacity(panes.len().saturating_sub(1));
+        for (index, pane) in panes.iter().enumerate() {
+            let bottom = if index + 1 == panes.len() {
+                layout.plot.bottom
+            } else {
+                top + total_height * pane.height_weight() / total_weight
+            };
+            let rect = Rect::new(layout.plot.left, top, layout.plot.right, bottom);
+            if rect.height() < minimum_pane_height || !rect.is_valid() {
+                return Self::empty();
+            }
+            if index > 0 {
+                additional_panes.push(PaneRect {
+                    pane_id: pane.id(),
+                    index,
+                    rect,
+                });
+            }
+            top = bottom;
+        }
+
+        layout.additional_panes = additional_panes;
+        layout
+    }
+
     /// Computes the default chart layout with one right-side price axis.
     pub fn compute(full_width: f64, full_height: f64) -> Self {
         Self::compute_with_left_price_axis(full_width, full_height, false)
@@ -257,7 +323,25 @@ impl ChartLayout {
             && self
                 .additional_panes
                 .iter()
-                .all(|pane| pane.rect.is_valid() && within_full(pane.rect))
+                .enumerate()
+                .all(|(offset, pane)| {
+                    pane.index == offset + 1
+                        && pane.rect.is_valid()
+                        && within_full(pane.rect)
+                        && pane.rect.left == self.plot.left
+                        && pane.rect.right == self.plot.right
+                        && pane.rect.top >= self.plot.top
+                        && pane.rect.bottom <= self.plot.bottom
+                        && if offset == 0 {
+                            pane.rect.top > self.plot.top
+                        } else {
+                            pane.rect.top == self.additional_panes[offset - 1].rect.bottom
+                        }
+                })
+            && self
+                .additional_panes
+                .last()
+                .is_none_or(|pane| pane.rect.bottom == self.plot.bottom)
     }
 
     /// Returns the left-side price-axis rectangle at the requested column index.
@@ -479,6 +563,73 @@ mod tests {
         let mut layout = ChartLayout::compute(800.0, 600.0);
         layout.price_axis_right.right += 1.0;
 
+        assert!(!layout.is_valid());
+    }
+
+    #[test]
+    fn pane_layout_allocates_weighted_rectangles_in_collection_order() {
+        let mut panes = crate::pane::PaneCollection::new();
+        panes.add_pane(PaneId::new(1), 1.0).unwrap();
+        panes.add_pane(PaneId::new(2), 2.0).unwrap();
+        panes.set_height_weight(PaneId::PRIMARY, 3.0).unwrap();
+
+        let layout = ChartLayout::compute_with_panes(1200.0, 800.0, panes.panes());
+
+        assert!(layout.is_valid());
+        assert_eq!(layout.additional_panes.len(), 2);
+        assert_eq!(layout.additional_panes[0].pane_id, PaneId::new(1));
+        assert_eq!(layout.additional_panes[0].index, 1);
+        assert_eq!(layout.additional_panes[1].pane_id, PaneId::new(2));
+        assert_eq!(layout.additional_panes[1].index, 2);
+        let first_height = layout.additional_panes[0].rect.top - layout.plot.top;
+        let second_height = layout.additional_panes[0].rect.height();
+        let third_height = layout.additional_panes[1].rect.height();
+        assert!((first_height / second_height - 3.0).abs() < 1e-9);
+        assert!((third_height / second_height - 2.0).abs() < 1e-9);
+        assert!(layout.plot.top < layout.additional_panes[0].rect.top);
+        assert_eq!(
+            layout.additional_panes[0].rect.bottom,
+            layout.additional_panes[1].rect.top
+        );
+        assert_eq!(
+            layout.additional_panes[1].rect.bottom,
+            layout.volume_panel.top
+        );
+    }
+
+    #[test]
+    fn pane_layout_preserves_single_pane_geometry() {
+        let panes = crate::pane::PaneCollection::new();
+        let regular = ChartLayout::compute(1200.0, 800.0);
+        let pane_layout = ChartLayout::compute_with_panes(1200.0, 800.0, panes.panes());
+
+        assert!(pane_layout.is_valid());
+        assert_eq!(pane_layout.plot, regular.plot);
+        assert_eq!(pane_layout.volume_panel, regular.volume_panel);
+        assert_eq!(pane_layout.time_axis, regular.time_axis);
+        assert!(pane_layout.additional_panes.is_empty());
+    }
+
+    #[test]
+    fn pane_layout_rejects_empty_or_insufficient_height_collections() {
+        assert!(!ChartLayout::compute_with_panes(1200.0, 800.0, &[]).is_valid());
+
+        let mut panes = crate::pane::PaneCollection::new();
+        for id in 1..=20 {
+            panes.add_pane(PaneId::new(id), 1.0).unwrap();
+        }
+        assert!(!ChartLayout::compute_with_panes(1200.0, 180.0, panes.panes()).is_valid());
+    }
+
+    #[test]
+    fn pane_layout_validity_rejects_gaps_and_reordered_indices() {
+        let mut panes = crate::pane::PaneCollection::new();
+        panes.add_pane(PaneId::new(1), 1.0).unwrap();
+        panes.add_pane(PaneId::new(2), 1.0).unwrap();
+        let mut layout = ChartLayout::compute_with_panes(1200.0, 800.0, panes.panes());
+        assert!(layout.is_valid());
+
+        layout.additional_panes[1].index = 7;
         assert!(!layout.is_valid());
     }
 

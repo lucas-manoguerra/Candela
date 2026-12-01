@@ -5,7 +5,7 @@ This document records verified implementation boundaries. It is not a promise of
 ## Implemented foundations
 
 - Native chart model and typed candlestick and histogram data.
-- Stable pane identities, model-owned pane registration, relative height weights, and series-to-pane assignment lifecycle.
+- Stable pane identities, model-owned pane registration, relative height weights, series-to-pane assignment lifecycle, and weighted pane rectangle allocation in chart layout.
 - UTC timestamps, calendar business days, logical ranges, horizontal viewport, and shared time-scale primitives.
 - Price formats, linear and signed-logarithmic price transforms, vertical viewports, and autoscaling.
 - Default left/right price-scale state and independent explicit overlay viewport state.
@@ -29,7 +29,7 @@ The complete upstream v5.3.0 surface remains larger than the current implementat
 - Complete histogram panel semantics, including dedicated volume-panel assignment, autoscale behavior, and renderer integration for independent histogram layers.
 - Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
 - Full time-scale parity: renderer-measured label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
-- Pane-aware layout and renderer composition across multiple independently sized panes.
+- Pane-specific viewport/axis composition and renderer integration across multiple independently sized panes; layout now allocates stable, weighted rectangles while preserving the existing plot bounding region.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
 - Remaining upstream series types, series options, markers, price lines, and other chart primitives.
