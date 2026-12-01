@@ -1,0 +1,16 @@
+[package]
+name = "candela-egui-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "candela-egui-example"
+path = "src/main.rs"
+
+[dependencies]
+candela-chart = { path = "../.." }
+candela-example-support = { path = "../support" }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }

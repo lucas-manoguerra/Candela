@@ -1,0 +1,5 @@
+# Shared example support
+
+This crate is used only by the applications under `examples/`. It provides Binance public market-data types, REST history loading, WebSocket kline updates, reconnection, and conversion into Candela's validated OHLC and histogram points.
+
+It is deliberately separate from `candela-chart`: the core crate does not depend on HTTP clients, WebSockets, async runtimes, or GUI frameworks.
