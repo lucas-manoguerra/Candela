@@ -11,8 +11,6 @@ use crate::scene::ChartViewportSnapshot;
 pub struct HitTestContext<'a> {
     pub viewport: &'a ChartViewportSnapshot,
     pub layout: &'a ChartLayout,
-    /// Screen-space plot rectangle used for containment and coordinate mapping.
-    pub plot_rect: Rect,
     pub screen_x: f64,
     pub screen_y: f64,
     pub candle_count: usize,
@@ -30,7 +28,6 @@ impl<'a> HitTestContext<'a> {
         Self {
             viewport,
             layout,
-            plot_rect: layout.plot,
             screen_x,
             screen_y,
             candle_count,
@@ -39,9 +36,9 @@ impl<'a> HitTestContext<'a> {
 
     /// Creates a hit-test context scoped to a registered pane.
     ///
-    /// The pane rectangle controls vertical containment and coordinate mapping. Horizontal
-    /// logical-time mapping remains shared across all panes. Returns `None` when the layout is
-    /// invalid, the pane is not present, or its rectangle is invalid.
+    /// The returned context uses the pane rectangle for vertical containment and coordinate
+    /// mapping. Horizontal logical-time mapping remains shared across all panes. Returns `None`
+    /// when the layout is invalid, the pane is not present, or its rectangle is invalid.
     pub fn new_for_pane(
         viewport: &'a ChartViewportSnapshot,
         layout: &'a ChartLayout,
@@ -49,7 +46,7 @@ impl<'a> HitTestContext<'a> {
         screen_x: f64,
         screen_y: f64,
         candle_count: usize,
-    ) -> Option<Self> {
+    ) -> Option<PaneHitTestContext<'a>> {
         if !layout.is_valid() {
             return None;
         }
@@ -57,34 +54,35 @@ impl<'a> HitTestContext<'a> {
         if !plot_rect.is_valid() {
             return None;
         }
-        Some(Self {
-            viewport,
-            layout,
+        Some(PaneHitTestContext {
+            context: Self::new(viewport, layout, screen_x, screen_y, candle_count),
             plot_rect,
-            screen_x,
-            screen_y,
-            candle_count,
         })
     }
 
-    /// Returns whether the pointer lies inside the context's plot rectangle.
+    /// Returns whether the pointer lies inside the chart's plot rectangle.
     pub fn is_inside_plot(&self) -> bool {
-        if !self.layout.is_valid() || !self.plot_rect.is_valid() {
-            return false;
-        }
-        let plot = self.plot_rect;
-        self.screen_x >= plot.left
+        self.is_inside_rect(self.layout.plot)
+    }
+
+    /// Converts the pointer position into a logical index and market price.
+    pub fn cursor_to_data(&self) -> Option<DataPoint> {
+        self.cursor_to_data_in_rect(self.layout.plot)
+    }
+
+    fn is_inside_rect(&self, plot: Rect) -> bool {
+        self.layout.is_valid()
+            && plot.is_valid()
+            && self.screen_x >= plot.left
             && self.screen_x <= plot.right
             && self.screen_y >= plot.top
             && self.screen_y <= plot.bottom
     }
 
-    /// Converts the pointer position into a logical index and market price.
-    pub fn cursor_to_data(&self) -> Option<DataPoint> {
-        if self.candle_count == 0 || !self.is_inside_plot() {
+    fn cursor_to_data_in_rect(&self, plot: Rect) -> Option<DataPoint> {
+        if self.candle_count == 0 || !self.is_inside_rect(plot) {
             return None;
         }
-        let plot = self.plot_rect;
         let rel_x = self.screen_x - plot.left;
         let rel_y = self.screen_y - plot.top;
         let index = self
@@ -99,6 +97,28 @@ impl<'a> HitTestContext<'a> {
             index: index.clamp(0.0, self.candle_count as f64 - 1.0),
             price,
         })
+    }
+}
+
+/// Hit-test context whose bounds and vertical mapping are scoped to one pane.
+///
+/// This separate type keeps the public field layout of [`HitTestContext`] unchanged for callers
+/// that construct the legacy context directly.
+#[derive(Debug, Clone, Copy)]
+pub struct PaneHitTestContext<'a> {
+    context: HitTestContext<'a>,
+    plot_rect: Rect,
+}
+
+impl PaneHitTestContext<'_> {
+    /// Returns whether the pointer lies inside the selected pane's plot rectangle.
+    pub fn is_inside_plot(&self) -> bool {
+        self.context.is_inside_rect(self.plot_rect)
+    }
+
+    /// Converts the pointer position using the selected pane's local geometry.
+    pub fn cursor_to_data(&self) -> Option<DataPoint> {
+        self.context.cursor_to_data_in_rect(self.plot_rect)
     }
 }
 
@@ -193,6 +213,22 @@ mod context_tests {
 
     fn make_layout() -> ChartLayout {
         ChartLayout::compute(1_920.0, 1_080.0)
+    }
+
+    #[test]
+    fn hit_context_keeps_its_legacy_public_field_layout() {
+        let viewport = make_viewport();
+        let layout = make_layout();
+        let context = HitTestContext {
+            viewport: &viewport,
+            layout: &layout,
+            screen_x: layout.plot.left + layout.plot.width() / 2.0,
+            screen_y: layout.plot.top + layout.plot.height() / 2.0,
+            candle_count: 10,
+        };
+
+        assert!(context.is_inside_plot());
+        assert!(context.cursor_to_data().is_some());
     }
 
     #[test]
