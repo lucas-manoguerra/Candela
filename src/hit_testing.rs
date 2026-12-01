@@ -1,7 +1,8 @@
 //! Renderer-neutral hit-test contexts, results, and chart object selection.
 
 use crate::coordinates::{DataPoint, ScreenPoint};
-use crate::layout::ChartLayout;
+use crate::layout::{ChartLayout, Rect};
+use crate::pane::PaneId;
 use crate::scene::ChartViewportSnapshot;
 
 #[derive(Debug, Clone, Copy)]
@@ -10,6 +11,8 @@ use crate::scene::ChartViewportSnapshot;
 pub struct HitTestContext<'a> {
     pub viewport: &'a ChartViewportSnapshot,
     pub layout: &'a ChartLayout,
+    /// Screen-space plot rectangle used for containment and coordinate mapping.
+    pub plot_rect: Rect,
     pub screen_x: f64,
     pub screen_y: f64,
     pub candle_count: usize,
@@ -27,18 +30,49 @@ impl<'a> HitTestContext<'a> {
         Self {
             viewport,
             layout,
+            plot_rect: layout.plot,
             screen_x,
             screen_y,
             candle_count,
         }
     }
 
-    /// Returns whether the pointer lies inside the plot rectangle.
+    /// Creates a hit-test context scoped to a registered pane.
+    ///
+    /// The pane rectangle controls vertical containment and coordinate mapping. Horizontal
+    /// logical-time mapping remains shared across all panes. Returns `None` when the layout is
+    /// invalid, the pane is not present, or its rectangle is invalid.
+    pub fn new_for_pane(
+        viewport: &'a ChartViewportSnapshot,
+        layout: &'a ChartLayout,
+        pane_id: PaneId,
+        screen_x: f64,
+        screen_y: f64,
+        candle_count: usize,
+    ) -> Option<Self> {
+        if !layout.is_valid() {
+            return None;
+        }
+        let plot_rect = layout.pane_rect(pane_id)?;
+        if !plot_rect.is_valid() {
+            return None;
+        }
+        Some(Self {
+            viewport,
+            layout,
+            plot_rect,
+            screen_x,
+            screen_y,
+            candle_count,
+        })
+    }
+
+    /// Returns whether the pointer lies inside the context's plot rectangle.
     pub fn is_inside_plot(&self) -> bool {
-        if !self.layout.is_valid() || !self.layout.plot.is_valid() {
+        if !self.layout.is_valid() || !self.plot_rect.is_valid() {
             return false;
         }
-        let plot = self.layout.plot;
+        let plot = self.plot_rect;
         self.screen_x >= plot.left
             && self.screen_x <= plot.right
             && self.screen_y >= plot.top
@@ -50,7 +84,7 @@ impl<'a> HitTestContext<'a> {
         if self.candle_count == 0 || !self.is_inside_plot() {
             return None;
         }
-        let plot = self.layout.plot;
+        let plot = self.plot_rect;
         let rel_x = self.screen_x - plot.left;
         let rel_y = self.screen_y - plot.top;
         let index = self
@@ -212,6 +246,135 @@ mod context_tests {
             0,
         );
         assert!(context.cursor_to_data().is_none());
+    }
+
+    fn make_pane_layout() -> ChartLayout {
+        use crate::pane::PaneCollection;
+
+        let mut panes = PaneCollection::new();
+        panes.add_pane(PaneId::new(7), 1.0).unwrap();
+        ChartLayout::compute_with_panes(1_920.0, 1_080.0, panes.panes())
+    }
+
+    fn make_centered_viewport(center: f64) -> ChartViewportSnapshot {
+        let horizontal = HorizontalViewport::new();
+        let mut vertical = VerticalViewport::new();
+        assert!(vertical.set_reference(100.0, center));
+        ChartViewportSnapshot::new(horizontal, vertical)
+    }
+
+    #[test]
+    fn pane_context_restricts_hits_to_the_selected_pane() {
+        let layout = make_pane_layout();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary_id = PaneId::new(7);
+        let secondary = layout.pane_rect(secondary_id).unwrap();
+        let viewport = make_viewport();
+
+        let context = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            secondary_id,
+            secondary.left + secondary.width() / 2.0,
+            secondary.top + secondary.height() / 2.0,
+            100,
+        )
+        .unwrap();
+
+        assert!(context.is_inside_plot());
+        assert!(
+            !HitTestContext::new_for_pane(
+                &viewport,
+                &layout,
+                secondary_id,
+                secondary.left + secondary.width() / 2.0,
+                primary.top + primary.height() / 2.0,
+                100,
+            )
+            .unwrap()
+            .is_inside_plot()
+        );
+    }
+
+    #[test]
+    fn pane_context_maps_vertical_midpoint_with_pane_local_geometry() {
+        let layout = make_pane_layout();
+        let pane_id = PaneId::new(7);
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let viewport = make_centered_viewport(75_000.0);
+        let context = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            pane_id,
+            pane.left + pane.width() / 2.0,
+            pane.top + pane.height() / 2.0,
+            100,
+        )
+        .unwrap();
+
+        let point = context
+            .cursor_to_data()
+            .expect("pane midpoint maps to data");
+        assert!((point.price - 75_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn pane_context_keeps_horizontal_logical_mapping_shared() {
+        let layout = make_pane_layout();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary = layout.pane_rect(PaneId::new(7)).unwrap();
+        let primary_viewport = make_centered_viewport(50_000.0);
+        let secondary_viewport = make_centered_viewport(75_000.0);
+        let x = layout.plot.left + layout.plot.width() * 0.4;
+
+        let primary_point = HitTestContext::new_for_pane(
+            &primary_viewport,
+            &layout,
+            PaneId::PRIMARY,
+            x,
+            primary.top + primary.height() / 2.0,
+            100,
+        )
+        .unwrap()
+        .cursor_to_data()
+        .unwrap();
+        let secondary_point = HitTestContext::new_for_pane(
+            &secondary_viewport,
+            &layout,
+            PaneId::new(7),
+            x,
+            secondary.top + secondary.height() / 2.0,
+            100,
+        )
+        .unwrap()
+        .cursor_to_data()
+        .unwrap();
+
+        assert_eq!(primary_point.index, secondary_point.index);
+        assert_ne!(primary_point.price, secondary_point.price);
+    }
+
+    #[test]
+    fn pane_context_rejects_unknown_panes_and_invalid_layouts() {
+        let layout = make_pane_layout();
+        let viewport = make_viewport();
+        assert!(
+            HitTestContext::new_for_pane(&viewport, &layout, PaneId::new(999), 100.0, 100.0, 100,)
+                .is_none()
+        );
+
+        let invalid_layout = ChartLayout::empty();
+        assert!(
+            HitTestContext::new_for_pane(
+                &viewport,
+                &invalid_layout,
+                PaneId::PRIMARY,
+                100.0,
+                100.0,
+                100,
+            )
+            .is_none()
+        );
     }
 }
 
