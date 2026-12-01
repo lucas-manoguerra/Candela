@@ -2,6 +2,7 @@
 
 use crate::chart_model::ChartModel;
 use crate::logical_range::LogicalRange;
+use crate::pane::PaneId;
 use crate::price_scale::{PriceScaleId, PriceScaleRange, PriceScaleRangeError};
 use crate::price_scale_collection::PriceScaleCollection;
 use crate::series::SeriesId;
@@ -33,6 +34,7 @@ pub enum AutoscaleError {
     InvalidRange(PriceScaleRangeError),
     UnknownPriceScaleId(PriceScaleId),
     UnknownAssignedSeries(SeriesId),
+    UnknownPaneId(PaneId),
 }
 
 impl From<PriceScaleRangeError> for AutoscaleError {
@@ -86,6 +88,63 @@ pub fn calculate_visible_price_range_for_chart_model(
         model.series(),
         model.price_scales(),
         scale_id,
+        visible_range,
+        candlestick_mode,
+        histogram_baseline,
+    )
+}
+
+/// Calculates the visible range for the default left or right scale within one pane.
+pub fn calculate_visible_price_range_for_pane_default_scale(
+    model: &ChartModel,
+    pane_id: PaneId,
+    side: crate::price_scale::PriceScaleSide,
+    visible_range: LogicalRange,
+    candlestick_mode: CandlestickAutoscaleMode,
+    histogram_baseline: Option<f64>,
+) -> Result<AutoscaleResult, AutoscaleError> {
+    if !model.panes().contains(pane_id) {
+        return Err(AutoscaleError::UnknownPaneId(pane_id));
+    }
+    if side == crate::price_scale::PriceScaleSide::Overlay {
+        return Ok(AutoscaleResult::Empty);
+    }
+    let assigned_series = model.series().iter().filter(|series| {
+        model.pane_for_series(series.id()) == pane_id
+            && model.price_scales().scale_for_series(series.id()).is_none()
+            && model.default_scale_side_for_series(series.id()) == side
+    });
+    calculate_range_for_series(
+        model.series(),
+        assigned_series,
+        visible_range,
+        candlestick_mode,
+        histogram_baseline,
+    )
+}
+
+/// Calculates the visible range for an explicit overlay scale within one pane.
+pub fn calculate_visible_price_range_for_pane_overlay_scale(
+    model: &ChartModel,
+    pane_id: PaneId,
+    scale_id: PriceScaleId,
+    visible_range: LogicalRange,
+    candlestick_mode: CandlestickAutoscaleMode,
+    histogram_baseline: Option<f64>,
+) -> Result<AutoscaleResult, AutoscaleError> {
+    if !model.panes().contains(pane_id) {
+        return Err(AutoscaleError::UnknownPaneId(pane_id));
+    }
+    if model.price_scales().scale(scale_id).is_none() {
+        return Err(AutoscaleError::UnknownPriceScaleId(scale_id));
+    }
+    let assigned_series = model.series().iter().filter(|series| {
+        model.pane_for_series(series.id()) == pane_id
+            && model.price_scales().scale_for_series(series.id()) == Some(scale_id)
+    });
+    calculate_range_for_series(
+        model.series(),
+        assigned_series,
         visible_range,
         candlestick_mode,
         histogram_baseline,
@@ -289,6 +348,93 @@ mod tests {
             Ok(AutoscaleResult::Range(
                 PriceScaleRange::new(90.0, 130.0).unwrap()
             ))
+        );
+    }
+
+    #[test]
+    fn pane_autoscale_isolated_between_panes_and_overlay_scales() {
+        use crate::pane::PaneId;
+        use crate::price_scale::{PriceScale, PriceScaleId, PriceScaleSide};
+
+        let primary_id = SeriesId::new(9_401);
+        let secondary_id = SeriesId::new(9_402);
+        let primary_overlay_id = PriceScaleId::new(9_403);
+        let secondary_overlay_id = PriceScaleId::new(9_404);
+        let pane_id = PaneId::new(9_405);
+        let mut primary = CandlestickSeries::new(primary_id);
+        primary
+            .replace_all([candle(0, 10.0, 12.0, 8.0, 10.0)])
+            .unwrap();
+        let mut secondary = CandlestickSeries::new(secondary_id);
+        secondary
+            .replace_all([candle(0, 100.0, 120.0, 80.0, 100.0)])
+            .unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(primary).unwrap();
+        model.add_series(secondary).unwrap();
+        model.add_pane(pane_id, 1.0).unwrap();
+        model.assign_series_to_pane(secondary_id, pane_id).unwrap();
+        model
+            .add_price_scale(PriceScale::new(primary_overlay_id))
+            .unwrap();
+        model
+            .add_price_scale(PriceScale::new(secondary_overlay_id))
+            .unwrap();
+        model
+            .assign_series_to_scale(primary_id, primary_overlay_id)
+            .unwrap();
+        model
+            .assign_series_to_scale(secondary_id, secondary_overlay_id)
+            .unwrap();
+        let visible = LogicalRange::new(0.0, 0.0).unwrap();
+
+        assert_eq!(
+            calculate_visible_price_range_for_pane_overlay_scale(
+                &model,
+                PaneId::PRIMARY,
+                primary_overlay_id,
+                visible,
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(8.0, 12.0).unwrap()
+            ))
+        );
+        assert_eq!(
+            calculate_visible_price_range_for_pane_overlay_scale(
+                &model,
+                pane_id,
+                secondary_overlay_id,
+                visible,
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Range(
+                PriceScaleRange::new(80.0, 120.0).unwrap()
+            ))
+        );
+        assert_eq!(
+            calculate_visible_price_range_for_pane_default_scale(
+                &model,
+                pane_id,
+                PriceScaleSide::Right,
+                visible,
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Ok(AutoscaleResult::Empty)
+        );
+        assert_eq!(
+            calculate_visible_price_range_for_pane_default_scale(
+                &model,
+                PaneId::new(99_999),
+                PriceScaleSide::Right,
+                visible,
+                CandlestickAutoscaleMode::HighLow,
+                None,
+            ),
+            Err(AutoscaleError::UnknownPaneId(PaneId::new(99_999)))
         );
     }
 
