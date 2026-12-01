@@ -326,6 +326,8 @@ pub struct CrosshairPriceLabel {
 #[derive(Debug, Clone)]
 /// Renderer-neutral crosshair lines, coordinate markers, and formatted labels.
 pub struct CrosshairRender {
+    /// Pane containing the crosshair cursor.
+    pub pane_id: PaneId,
     /// Horizontal crosshair coordinate in screen pixels.
     pub x: f32,
     /// Vertical crosshair coordinate in screen pixels.
@@ -2198,29 +2200,51 @@ impl ChartScene<'_> {
         if !layout.plot.is_valid()
             || self.candlestick_points.is_empty()
             || self.candle_count == 0
-            || !self.price_range.is_finite()
-            || self.price_range <= 0.0
-            || !self.center_price.is_finite()
+            || !screen.x.is_finite()
+            || !screen.y.is_finite()
         {
             return None;
         }
 
-        let point = screen_to_chart_point(screen, layout.plot.left, layout.plot.top);
+        let pane_id = layout
+            .additional_panes
+            .iter()
+            .find(|pane| screen.y >= pane.rect.top && screen.y <= pane.rect.bottom)
+            .map_or(PaneId::PRIMARY, |pane| pane.pane_id);
+        let pane_rect = layout.pane_rect(pane_id)?;
+        if screen.x < pane_rect.left
+            || screen.x > pane_rect.right
+            || screen.y < pane_rect.top
+            || screen.y > pane_rect.bottom
+        {
+            return None;
+        }
+        let pane_axis_context = self
+            .price_axis_contexts
+            .iter()
+            .find(|context| context.pane_id == pane_id);
+        let viewport = pane_axis_context.map_or(self.viewport, |context| context.viewport);
+        if !viewport.price_range().is_finite()
+            || viewport.price_range() <= 0.0
+            || !viewport.center_price().is_finite()
+        {
+            return None;
+        }
+
+        let point = screen_to_chart_point(screen, layout.plot.left, pane_rect.top);
         if !point.x.is_finite()
             || !point.y.is_finite()
             || point.x < 0.0
             || point.x > layout.plot_width()
             || point.y < 0.0
-            || point.y > layout.plot_height()
+            || point.y > pane_rect.height()
         {
             return None;
         }
 
-        let price = self
-            .viewport
-            .price_at_coordinate(point.y, 0.0, layout.plot_height())?;
-        let scale_value = self.viewport.price_to_scale_value(price)?;
-        let logical = self.viewport.screen_to_logical(
+        let price = viewport.price_at_coordinate(point.y, 0.0, pane_rect.height())?;
+        let scale_value = viewport.price_to_scale_value(price)?;
+        let logical = viewport.screen_to_logical(
             point.x,
             self.candle_count.checked_sub(1),
             layout.plot_width(),
@@ -2228,29 +2252,30 @@ impl ChartScene<'_> {
         if !logical.is_finite() {
             return None;
         }
-        let price_label_value = if self.viewport.price_scale_type() == PriceScaleType::Percentage {
+        let scale_type = viewport.price_scale_type();
+        let price_label_value = if scale_type == PriceScaleType::Percentage {
             scale_value
         } else {
             price
         };
-        let price_label = if self.viewport.price_scale_type() == PriceScaleType::Percentage {
+        let price_format =
+            pane_axis_context.map_or(&self.price_format, |context| &context.price_format);
+        let price_label = if scale_type == PriceScaleType::Percentage {
             format_price_axis_label(
                 price_label_value,
                 self.price_tick_size,
                 self.price_tick_size,
-                self.viewport.price_scale_type(),
+                scale_type,
             )
         } else {
-            self.price_format
-                .format(price_label_value)
-                .unwrap_or_else(|| {
-                    format_price_axis_label(
-                        price_label_value,
-                        self.price_tick_size,
-                        self.price_tick_size,
-                        self.viewport.price_scale_type(),
-                    )
-                })
+            price_format.format(price_label_value).unwrap_or_else(|| {
+                format_price_axis_label(
+                    price_label_value,
+                    price_format.resolved_min_move(),
+                    price_format.resolved_min_move(),
+                    scale_type,
+                )
+            })
         };
         let time_label = crate::time_scale::TimeScale::logical_time_timestamp_ms(
             self.candlestick_points,
@@ -2274,20 +2299,21 @@ impl ChartScene<'_> {
         let price_labels = self
             .price_axis_contexts
             .iter()
+            .filter(|context| context.pane_id == pane_id)
             .filter_map(|context| {
-                let axis_index = context.axis_index;
                 let rect = match context.side {
-                    crate::price_scale::PriceScaleSide::Left => layout.left_price_axis(axis_index),
+                    crate::price_scale::PriceScaleSide::Left => {
+                        layout.left_price_axis(context.axis_index)
+                    }
                     crate::price_scale::PriceScaleSide::Right => {
-                        layout.right_price_axis(axis_index)
+                        layout.right_price_axis(context.axis_index)
                     }
                     crate::price_scale::PriceScaleSide::Overlay => None,
                 }?;
-                let price = context.viewport.price_at_coordinate(
-                    screen.y,
-                    layout.plot.top,
-                    layout.plot.bottom,
-                )?;
+                let price =
+                    context
+                        .viewport
+                        .price_at_coordinate(point.y, 0.0, pane_rect.height())?;
                 let scale_type = context.viewport.price_scale_type();
                 let value = if scale_type == PriceScaleType::Percentage {
                     context
@@ -2327,15 +2353,27 @@ impl ChartScene<'_> {
                 })
             })
             .collect();
+        let price_axis_rect = pane_axis_context
+            .and_then(|context| match context.side {
+                crate::price_scale::PriceScaleSide::Left => {
+                    layout.left_price_axis(context.axis_index)
+                }
+                crate::price_scale::PriceScaleSide::Right => {
+                    layout.right_price_axis(context.axis_index)
+                }
+                crate::price_scale::PriceScaleSide::Overlay => None,
+            })
+            .unwrap_or(layout.price_axis_right);
         Some(CrosshairRender {
+            pane_id,
             x: screen.x as f32,
             y: screen.y as f32,
             plot_left: layout.plot.left as f32,
             plot_right: layout.plot.right as f32,
             plot_top: layout.plot.top as f32,
             plot_bottom: layout.volume_panel.bottom as f32,
-            price_marker_left: layout.price_axis_right.left as f32 + 1.0,
-            price_marker_right: layout.price_axis_right.right as f32 - 1.0,
+            price_marker_left: price_axis_rect.left as f32 + 1.0,
+            price_marker_right: price_axis_rect.right as f32 - 1.0,
             price_marker_top: screen.y as f32 - 9.0,
             price_marker_bottom: screen.y as f32 + 9.0,
             time_marker_left: time_center as f32 - 55.0,
@@ -2615,7 +2653,7 @@ mod model_scene_tests {
                 .set_reference(40.0, 100.0)
         );
 
-        let scene = ChartScene::from_model(
+        let mut scene = ChartScene::from_model(
             &model,
             primary_id,
             histogram_id,
@@ -2666,6 +2704,19 @@ mod model_scene_tests {
                 && line.start_x == secondary_rect.left as f32
                 && line.end_x == secondary_rect.right as f32
         }));
+        scene.crosshair_pos = Some(ScreenPoint {
+            x: (secondary_rect.left + secondary_rect.right) * 0.5,
+            y: (secondary_rect.top + secondary_rect.bottom) * 0.5,
+        });
+        let crosshair = scene.build_crosshair_render(&layout).unwrap();
+        assert_eq!(crosshair.pane_id, pane_id);
+        assert!((crosshair.price - 100.0).abs() < 1e-9);
+        assert!(
+            crosshair
+                .price_labels
+                .iter()
+                .all(|label| label.series_id == secondary_id)
+        );
     }
 
     #[test]
