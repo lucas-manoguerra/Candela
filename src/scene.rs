@@ -10,6 +10,7 @@ use crate::histogram::HistogramPoint;
 use crate::horizontal_viewport::HorizontalViewport;
 use crate::icu_localization::IcuDateTimeFormatter;
 use crate::layout::ChartLayout;
+use crate::pane::PaneId;
 use crate::price_format::PriceFormat;
 use crate::price_scale::PriceScaleType;
 use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
@@ -965,6 +966,8 @@ pub struct RenderLayer {
 pub struct SeriesRenderLayer {
     /// Stable source series identifier.
     pub series_id: SeriesId,
+    /// Pane whose rectangle and vertical viewport were used for this geometry.
+    pub pane_id: PaneId,
     /// Explicit overlay scale identifier, or None for a default side scale.
     pub price_scale_id: Option<crate::price_scale::PriceScaleId>,
     /// Drawing order in the model's series collection.
@@ -978,6 +981,8 @@ pub struct SeriesRenderLayer {
 pub struct HistogramRenderLayer {
     /// Stable source series identifier.
     pub series_id: SeriesId,
+    /// Pane whose rectangle and vertical viewport were used for this geometry.
+    pub pane_id: PaneId,
     /// Explicit overlay scale identifier, or none for a default side scale.
     pub price_scale_id: Option<crate::price_scale::PriceScaleId>,
     /// Drawing order in the model's series collection.
@@ -989,6 +994,7 @@ pub struct HistogramRenderLayer {
 #[derive(Debug, Clone)]
 struct HistogramSceneContext<'a> {
     series_id: SeriesId,
+    pane_id: PaneId,
     price_scale_id: Option<crate::price_scale::PriceScaleId>,
     z_order: usize,
     points: &'a [HistogramPoint],
@@ -1000,6 +1006,7 @@ struct HistogramSceneContext<'a> {
 #[derive(Debug, Clone)]
 struct SeriesSceneContext<'a> {
     series_id: SeriesId,
+    pane_id: PaneId,
     price_scale_id: Option<crate::price_scale::PriceScaleId>,
     z_order: usize,
     points: &'a [CandlestickPoint],
@@ -1147,6 +1154,7 @@ impl<'a> ChartScene<'a> {
                     .collect::<Option<Vec<_>>>()?;
                 Some(SeriesSceneContext {
                     series_id: candles.id(),
+                    pane_id: model.pane_for_series(candles.id()),
                     price_scale_id: model.price_scales().scale_for_series(candles.id()),
                     z_order: model
                         .series()
@@ -1175,6 +1183,7 @@ impl<'a> ChartScene<'a> {
                     .collect::<Option<Vec<_>>>()?;
                 Some(HistogramSceneContext {
                     series_id: histogram.id(),
+                    pane_id: model.pane_for_series(histogram.id()),
                     price_scale_id: model.price_scales().scale_for_series(histogram.id()),
                     z_order: model
                         .series()
@@ -2357,6 +2366,15 @@ impl ChartScene<'_> {
             .series_contexts
             .iter()
             .map(|source| {
+                let Some(pane_rect) = layout.pane_rect(source.pane_id) else {
+                    return SeriesRenderLayer {
+                        series_id: source.series_id,
+                        pane_id: source.pane_id,
+                        price_scale_id: source.price_scale_id,
+                        z_order: source.z_order,
+                        candles: Vec::new(),
+                    };
+                };
                 let visible = source
                     .viewport
                     .visible_range(self.candle_count.checked_sub(1), plot_width);
@@ -2364,7 +2382,7 @@ impl ChartScene<'_> {
                     visible.first as f64,
                     self.candle_count.checked_sub(1),
                     plot_width,
-                ) + layout.plot.left;
+                ) + pane_rect.left;
                 let viewport = source.viewport;
                 let candles = build_candlestick_render_data_at_indices(
                     source.points,
@@ -2373,10 +2391,10 @@ impl ChartScene<'_> {
                         visible_range: visible,
                         first_center_x,
                         bar_spacing: viewport.candle_spacing(),
-                        plot_top: layout.plot.top,
-                        plot_height: layout.plot_height(),
+                        plot_top: pane_rect.top,
+                        plot_height: pane_rect.height(),
                         volume_panel_height: 0.0,
-                        volume_panel_bottom: layout.volume_panel.bottom,
+                        volume_panel_bottom: pane_rect.bottom,
                         price_range: viewport.price_range(),
                         center_scale_value: viewport.center_price(),
                         zoom_y: viewport.zoom_y(),
@@ -2390,6 +2408,7 @@ impl ChartScene<'_> {
                 );
                 SeriesRenderLayer {
                     series_id: source.series_id,
+                    pane_id: source.pane_id,
                     price_scale_id: source.price_scale_id,
                     z_order: source.z_order,
                     candles,
@@ -2402,13 +2421,22 @@ impl ChartScene<'_> {
             .histogram_contexts
             .iter()
             .map(|source| {
+                let Some(pane_rect) = layout.pane_rect(source.pane_id) else {
+                    return HistogramRenderLayer {
+                        series_id: source.series_id,
+                        pane_id: source.pane_id,
+                        price_scale_id: source.price_scale_id,
+                        z_order: source.z_order,
+                        bars: Vec::new(),
+                    };
+                };
                 let viewport = source.viewport;
                 let visible = viewport.visible_range(self.candle_count.checked_sub(1), plot_width);
                 let first_center_x = viewport.logical_to_screen(
                     visible.first as f64,
                     self.candle_count.checked_sub(1),
                     plot_width,
-                ) + layout.plot.left;
+                ) + pane_rect.left;
                 let style = self.series_style;
                 let valid_bar_style = style.candle_width_ratio.is_finite()
                     && style.candle_width_ratio > 0.0
@@ -2438,16 +2466,16 @@ impl ChartScene<'_> {
                                     * viewport.candle_spacing();
                             let baseline_y = viewport.price_to_coordinate(
                                 source.baseline,
-                                layout.plot.top,
-                                layout.plot.bottom,
+                                pane_rect.top,
+                                pane_rect.bottom,
                             )?;
                             let value_y = viewport.price_to_coordinate(
                                 point.value(),
-                                layout.plot.top,
-                                layout.plot.bottom,
+                                pane_rect.top,
+                                pane_rect.bottom,
                             )?;
-                            let top_y = baseline_y.min(value_y).max(layout.plot.top);
-                            let bottom_y = baseline_y.max(value_y).min(layout.plot.bottom);
+                            let top_y = baseline_y.min(value_y).max(pane_rect.top);
+                            let bottom_y = baseline_y.max(value_y).min(pane_rect.bottom);
                             if !center_x.is_finite()
                                 || !top_y.is_finite()
                                 || !bottom_y.is_finite()
@@ -2477,6 +2505,7 @@ impl ChartScene<'_> {
                 };
                 HistogramRenderLayer {
                     series_id: source.series_id,
+                    pane_id: source.pane_id,
                     price_scale_id: source.price_scale_id,
                     z_order: source.z_order,
                     bars,
@@ -2502,6 +2531,76 @@ mod model_scene_tests {
     use crate::histogram::{HistogramPoint, HistogramSeries};
     use crate::series::{CandlestickPoint, CandlestickSeries};
     use crate::time_point::TimePoint;
+
+    #[test]
+    fn series_geometry_uses_assigned_pane_rectangles_and_viewports() {
+        let primary_id = SeriesId::new(8_101);
+        let secondary_id = SeriesId::new(8_102);
+        let histogram_id = SeriesId::new(8_103);
+        let pane_id = crate::pane::PaneId::new(8_104);
+        let time = TimePoint::new(0, 60_000, 60_000).unwrap();
+        let mut primary = CandlestickSeries::new(primary_id);
+        primary
+            .replace_all([CandlestickPoint::new(time, 9.0, 11.0, 8.0, 10.0).unwrap()])
+            .unwrap();
+        let mut secondary = CandlestickSeries::new(secondary_id);
+        secondary
+            .replace_all([CandlestickPoint::new(time, 90.0, 110.0, 80.0, 100.0).unwrap()])
+            .unwrap();
+
+        let mut model = ChartModel::new();
+        model.add_series(primary).unwrap();
+        model.add_series(secondary).unwrap();
+        model
+            .add_histogram_series(HistogramSeries::new(histogram_id))
+            .unwrap();
+        model.add_pane(pane_id, 1.0).unwrap();
+        model.assign_series_to_pane(secondary_id, pane_id).unwrap();
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(primary_id)
+                .set_reference(10.0, 10.0)
+        );
+        assert!(
+            model
+                .vertical_viewport_for_series_mut(secondary_id)
+                .set_reference(40.0, 100.0)
+        );
+
+        let scene = ChartScene::from_model(
+            &model,
+            primary_id,
+            histogram_id,
+            ChartSceneConfig::default(),
+        )
+        .unwrap();
+        let layout = ChartLayout::compute_with_panes(800.0, 500.0, model.panes().panes());
+        let primary_rect = layout.pane_rect(crate::pane::PaneId::PRIMARY).unwrap();
+        let secondary_rect = layout.pane_rect(pane_id).unwrap();
+        let layer = scene.build_series_layer(&layout);
+        let primary_render = layer
+            .series
+            .iter()
+            .find(|item| item.series_id == primary_id)
+            .unwrap();
+        let secondary_render = layer
+            .series
+            .iter()
+            .find(|item| item.series_id == secondary_id)
+            .unwrap();
+
+        assert_eq!(primary_render.pane_id, crate::pane::PaneId::PRIMARY);
+        assert_eq!(secondary_render.pane_id, pane_id);
+        assert!(primary_render.candles.iter().all(|bar| {
+            bar.high_y.min(bar.low_y) >= primary_rect.top as f32
+                && bar.high_y.max(bar.low_y) <= primary_rect.bottom as f32
+        }));
+        assert!(secondary_render.candles.iter().all(|bar| {
+            bar.high_y.min(bar.low_y) >= secondary_rect.top as f32
+                && bar.high_y.max(bar.low_y) <= secondary_rect.bottom as f32
+        }));
+        assert!(primary_rect.bottom <= secondary_rect.top);
+    }
 
     #[test]
     fn scene_renders_independent_histograms_on_assigned_scales_and_shared_time_indices() {

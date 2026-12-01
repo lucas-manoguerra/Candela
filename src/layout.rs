@@ -354,6 +354,26 @@ impl ChartLayout {
         self.right_price_axes.get(index).copied()
     }
 
+    /// Returns the screen-space rectangle allocated to a registered pane identity.
+    pub fn pane_rect(&self, pane_id: PaneId) -> Option<Rect> {
+        if pane_id == PaneId::PRIMARY {
+            let bottom = self
+                .additional_panes
+                .first()
+                .map_or(self.plot.bottom, |pane| pane.rect.top);
+            return Some(Rect::new(
+                self.plot.left,
+                self.plot.top,
+                self.plot.right,
+                bottom,
+            ));
+        }
+        self.additional_panes
+            .iter()
+            .find(|pane| pane.pane_id == pane_id)
+            .map(|pane| pane.rect)
+    }
+
     /// Returns the plot area width in screen pixels.
     pub fn plot_width(&self) -> f64 {
         self.plot.width()
@@ -595,6 +615,19 @@ mod tests {
             layout.additional_panes[1].rect.bottom,
             layout.volume_panel.top
         );
+    }
+
+    #[test]
+    fn pane_rect_resolves_primary_additional_and_unknown_identities() {
+        let mut panes = crate::pane::PaneCollection::new();
+        panes.add_pane(PaneId::new(31), 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes(1200.0, 800.0, panes.panes());
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary = layout.pane_rect(PaneId::new(31)).unwrap();
+        assert!(primary.height() > 0.0);
+        assert!(secondary.height() > 0.0);
+        assert_eq!(primary.bottom, secondary.top);
+        assert_eq!(layout.pane_rect(PaneId::new(99)), None);
     }
 
     #[test]
