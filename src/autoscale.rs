@@ -83,7 +83,11 @@ pub fn update_model_auto_ranges_with_layout(
         }
         return update_model_auto_ranges(model, visible_range);
     }
+    // Apply marker margins only when visible data exists. Empty passes must not
+    // shift an inverted viewport's reference center.
+    let mut updated = 0;
     let bar_spacing = model.candle_spacing();
+    let mode = model.candlestick_autoscale_mode();
     let pane_ids = model
         .panes()
         .panes()
@@ -104,22 +108,57 @@ pub fn update_model_auto_ranges_with_layout(
             crate::price_scale::PriceScaleSide::Left,
             crate::price_scale::PriceScaleSide::Right,
         ] {
-            let (above, below) =
-                marker_margins_for_scale(model, pane_id, None, Some(side), bar_spacing);
-            if let Some(viewport) = model.pane_vertical_viewport_mut(pane_id, side) {
-                viewport.set_marker_margins_px(above, below, pane_height);
+            if let AutoscaleResult::Range(range) =
+                calculate_visible_price_range_for_pane_default_scale(
+                    model,
+                    pane_id,
+                    side,
+                    visible_range,
+                    mode,
+                    None,
+                )?
+            {
+                let (above, below) =
+                    marker_margins_for_scale(model, pane_id, None, Some(side), bar_spacing);
+                if let Some(viewport) = model.pane_vertical_viewport_mut(pane_id, side) {
+                    let before = (viewport.reference(), viewport.zoom(), viewport.offset());
+                    viewport.set_marker_margins_px(above, below, pane_height);
+                    viewport.update_auto_range(range.min(), range.max());
+                    let after = (viewport.reference(), viewport.zoom(), viewport.offset());
+                    if before != after {
+                        updated += 1;
+                    }
+                }
             }
         }
         for scale_id in &overlay_ids {
-            let (above, below) =
-                marker_margins_for_scale(model, pane_id, Some(*scale_id), None, bar_spacing);
-            if let Some(viewport) = model.pane_overlay_vertical_viewport_mut(pane_id, *scale_id) {
-                viewport.set_marker_margins_px(above, below, pane_height);
+            if let AutoscaleResult::Range(range) =
+                calculate_visible_price_range_for_pane_overlay_scale(
+                    model,
+                    pane_id,
+                    *scale_id,
+                    visible_range,
+                    mode,
+                    None,
+                )?
+            {
+                let (above, below) =
+                    marker_margins_for_scale(model, pane_id, Some(*scale_id), None, bar_spacing);
+                if let Some(viewport) = model.pane_overlay_vertical_viewport_mut(pane_id, *scale_id)
+                {
+                    let before = (viewport.reference(), viewport.zoom(), viewport.offset());
+                    viewport.set_marker_margins_px(above, below, pane_height);
+                    viewport.update_auto_range(range.min(), range.max());
+                    let after = (viewport.reference(), viewport.zoom(), viewport.offset());
+                    if before != after {
+                        updated += 1;
+                    }
+                }
             }
         }
     }
 
-    update_model_auto_ranges(model, visible_range)
+    Ok(updated)
 }
 
 fn marker_margins_for_scale(
@@ -636,6 +675,44 @@ mod tests {
             "removing markers must restore base margins"
         );
     }
+    #[test]
+    fn empty_layout_aware_autoscale_does_not_shift_inverted_viewport() {
+        use crate::RenderColor;
+        use crate::series_markers::{SeriesMarker, SeriesMarkerPosition, SeriesMarkerShape};
+
+        let series_id = SeriesId::new(9_498);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(series_id)).unwrap();
+        model.set_series_price_scale_inverted(series_id, true);
+        model
+            .set_series_markers(
+                series_id,
+                [SeriesMarker::new(
+                    0,
+                    SeriesMarkerPosition::AboveBar,
+                    SeriesMarkerShape::Circle,
+                    RenderColor::GREEN,
+                    None,
+                )
+                .unwrap()],
+            )
+            .unwrap();
+
+        let layout = crate::layout::ChartLayout::compute(1200.0, 800.0);
+        let visible = LogicalRange::new(0.0, 1.0).unwrap();
+        let before = model.vertical_viewport_for_series(series_id).reference();
+        for _ in 0..3 {
+            assert_eq!(
+                update_model_auto_ranges_with_layout(&mut model, visible, &layout),
+                Ok(0)
+            );
+        }
+        assert_eq!(
+            model.vertical_viewport_for_series(series_id).reference(),
+            before
+        );
+    }
+
     #[test]
     fn high_low_mode_includes_visible_candle_wicks() {
         let collection = collection_with_candles(vec![

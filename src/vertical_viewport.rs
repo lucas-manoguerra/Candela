@@ -443,7 +443,10 @@ impl VerticalViewport {
                 self.top_margin + self.marker_top_margin,
             )
         } else {
-            (self.top_margin, self.bottom_margin)
+            (
+                self.top_margin + self.marker_top_margin,
+                self.bottom_margin + self.marker_bottom_margin,
+            )
         };
         midpoint + (top - bottom) * range / (2.0 * zoom)
     }
@@ -493,6 +496,16 @@ mod tests {
         assert!(viewport.set_marker_margins_px(0.0, 0.0, 200.0));
         assert!((viewport.zoom() - 0.9).abs() < 1e-12);
     }
+    #[test]
+    fn marker_pixel_margins_are_included_when_centering_non_inverted_scale() {
+        let mut viewport = VerticalViewport::new();
+        viewport.set_reference(100.0, 50.0);
+        assert!(viewport.set_marker_margins_px(40.0, 0.0, 200.0));
+
+        let expected_center = 50.0 + (0.25 - 0.05) * 100.0 / (2.0 * 0.7);
+        assert!((viewport.center() - expected_center).abs() < 1e-12);
+    }
+
     #[test]
     fn changing_inversion_preserves_auto_scale_margin_alignment() {
         let mut viewport = VerticalViewport::new();
