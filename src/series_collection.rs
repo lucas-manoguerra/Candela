@@ -70,12 +70,16 @@ impl Iterator for SeriesTimestamps<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Borrowed view of a typed series registered in a chart model.
 pub enum ChartSeriesRef<'a> {
+    /// A candlestick series.
     Candlestick(&'a CandlestickSeries),
+    /// A histogram series.
     Histogram(&'a HistogramSeries),
 }
 
 impl ChartSeriesRef<'_> {
+    /// Returns the price format configured for this series.
     pub const fn price_format(self) -> PriceFormat {
         match self {
             Self::Candlestick(series) => series.price_format(),
