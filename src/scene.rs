@@ -340,6 +340,14 @@ pub struct CrosshairRender {
     pub plot_top: f32,
     /// Bottom edge of the plot area.
     pub plot_bottom: f32,
+    /// Top edge of the vertical crosshair segment spanning the pane stack.
+    pub vertical_line_top: f32,
+    /// Bottom edge of the vertical crosshair segment spanning the pane stack.
+    pub vertical_line_bottom: f32,
+    /// Left edge of the horizontal crosshair segment in the active pane.
+    pub horizontal_line_left: f32,
+    /// Right edge of the horizontal crosshair segment in the active pane.
+    pub horizontal_line_right: f32,
     /// Left edge of the primary price badge.
     pub price_marker_left: f32,
     /// Right edge of the primary price badge.
@@ -2198,7 +2206,7 @@ impl ChartScene<'_> {
     ) -> Option<CrosshairRender> {
         let screen = self.crosshair_pos?;
         if !layout.plot.is_valid()
-            || self.candlestick_points.is_empty()
+            || (self.candlestick_points.is_empty() && self.time_scale_timestamps.is_none())
             || self.candle_count == 0
             || !screen.x.is_finite()
             || !screen.y.is_finite()
@@ -2277,17 +2285,21 @@ impl ChartScene<'_> {
                 )
             })
         };
-        let time_label = crate::time_scale::TimeScale::logical_time_timestamp_ms(
-            self.candlestick_points,
-            logical,
-        )
-        .and_then(formatter)
-        .unwrap_or_else(|| {
-            crate::time_scale::TimeScale::format_logical_time_label(
-                self.candlestick_points,
-                logical,
-            )
-        });
+        let time_timestamp = self
+            .time_scale_timestamps
+            .and_then(|timestamps| {
+                crate::time_scale::TimeScale::logical_timestamp_from_timestamps(timestamps, logical)
+            })
+            .or_else(|| {
+                crate::time_scale::TimeScale::logical_time_timestamp_ms(
+                    self.candlestick_points,
+                    logical,
+                )
+            });
+        let time_label = time_timestamp
+            .and_then(formatter)
+            .or_else(|| time_timestamp.map(crate::time_scale::TimeScale::format_timestamp_label))
+            .unwrap_or_default();
         let time_axis_width = layout.time_axis.right - layout.time_axis.left;
         let time_center = if time_axis_width >= 112.0 {
             screen
@@ -2372,6 +2384,10 @@ impl ChartScene<'_> {
             plot_right: layout.plot.right as f32,
             plot_top: layout.plot.top as f32,
             plot_bottom: layout.volume_panel.bottom as f32,
+            vertical_line_top: layout.plot.top as f32,
+            vertical_line_bottom: layout.plot.bottom as f32,
+            horizontal_line_left: pane_rect.left as f32,
+            horizontal_line_right: pane_rect.right as f32,
             price_marker_left: price_axis_rect.left as f32 + 1.0,
             price_marker_right: price_axis_rect.right as f32 - 1.0,
             price_marker_top: screen.y as f32 - 9.0,
@@ -2710,6 +2726,10 @@ mod model_scene_tests {
         });
         let crosshair = scene.build_crosshair_render(&layout).unwrap();
         assert_eq!(crosshair.pane_id, pane_id);
+        assert_eq!(crosshair.horizontal_line_left, secondary_rect.left as f32);
+        assert_eq!(crosshair.horizontal_line_right, secondary_rect.right as f32);
+        assert_eq!(crosshair.vertical_line_top, layout.plot.top as f32);
+        assert_eq!(crosshair.vertical_line_bottom, layout.plot.bottom as f32);
         assert!((crosshair.price - 100.0).abs() < 1e-9);
         assert!(
             crosshair
@@ -3204,7 +3224,7 @@ mod model_scene_tests {
         model.add_histogram_series(histogram).unwrap();
         assert!(model.horizontal_viewport_mut().set_bar_spacing(100.0));
 
-        let scene =
+        let mut scene =
             ChartScene::from_model(&model, candle_id, histogram_id, ChartSceneConfig::default())
                 .unwrap();
         assert_eq!(scene.candlestick_points.len(), 2);
@@ -3231,6 +3251,22 @@ mod model_scene_tests {
             ticks
                 .iter()
                 .any(|tick| tick.timestamp_ms == first + 2 * DAY_MS)
+        );
+
+        let layout = ChartLayout::compute(1_000.0, 600.0);
+        let logical_x = scene.viewport.logical_to_screen(
+            2.0,
+            scene.candle_count.checked_sub(1),
+            layout.plot_width(),
+        );
+        scene.crosshair_pos = Some(ScreenPoint {
+            x: layout.plot.left + logical_x,
+            y: (layout.plot.top + layout.plot.bottom) * 0.5,
+        });
+        let crosshair = scene.build_crosshair_render(&layout).unwrap();
+        assert_eq!(
+            crosshair.time_label,
+            crate::time_scale::TimeScale::format_timestamp_label(first + 2 * DAY_MS)
         );
     }
 
@@ -3430,6 +3466,11 @@ mod model_scene_tests {
             y: (layout.plot.top + layout.plot.bottom) * 0.5,
         });
         let crosshair = scene.build_crosshair_render(&layout).unwrap();
+        let active_pane = layout.pane_rect(crosshair.pane_id).unwrap();
+        assert_eq!(crosshair.horizontal_line_left, active_pane.left as f32);
+        assert_eq!(crosshair.horizontal_line_right, active_pane.right as f32);
+        assert_eq!(crosshair.vertical_line_top, layout.plot.top as f32);
+        assert_eq!(crosshair.vertical_line_bottom, layout.plot.bottom as f32);
         let crosshair_axis = crosshair
             .price_labels
             .iter()
