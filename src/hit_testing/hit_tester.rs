@@ -575,7 +575,7 @@ impl SeriesMarkerRenderHitTest {
                 let (distance, screen_point) = clipped_circle_distance(
                     center_x, center_y, half_shape, screen_x, screen_y, pane_rect,
                 )?;
-                (distance <= self.tolerance + 2.0).then_some((distance, screen_point))
+                (distance <= self.tolerance).then_some((distance, screen_point))
             }
             SeriesMarkerShape::Square => {
                 let left = center_x - half_shape;
@@ -639,30 +639,44 @@ impl SeriesMarkerRenderHitTest {
                 },
             ]
         };
-        let clipped_triangle = clip_polygon_to_rect(&triangle, pane_rect);
-        if clipped_triangle.len() >= 3 {
-            let (distance, point) = polygon_distance(&clipped_triangle, screen_x, screen_y);
-            if distance <= self.tolerance + 3.0 {
+        let (clipped_triangle, clipped_len) = clip_triangle_to_rect(&triangle, pane_rect);
+        if clipped_len >= 3 {
+            let (distance, point) =
+                polygon_distance(&clipped_triangle[..clipped_len], screen_x, screen_y);
+            if distance <= self.tolerance {
                 best = Some((distance, point));
             }
         }
 
         let shaft_top = if up { center_y } else { center_y - half_arrow };
         let shaft_bottom = if up { center_y + half_arrow } else { center_y };
-        if let Some(shaft) = HitRect::new(
-            center_x - half_base,
-            shaft_top,
-            center_x - half_base + base_width,
-            shaft_bottom,
-        )
-        .and_then(|rect| rect.intersection(pane_rect))
+        let shaft_hit = if half_base == 0.0 {
+            let nearest_y = screen_y.clamp(shaft_top, shaft_bottom);
+            let distance = (screen_x - center_x).hypot(screen_y - nearest_y);
+            (distance <= self.tolerance).then_some((
+                distance,
+                ScreenPoint {
+                    x: center_x,
+                    y: nearest_y,
+                },
+            ))
+        } else {
+            HitRect::new(
+                center_x - half_base,
+                shaft_top,
+                center_x + half_base,
+                shaft_bottom,
+            )
+            .and_then(|rect| rect.intersection(pane_rect))
+            .and_then(|shaft| {
+                let (distance, point) = shaft.distance_to(screen_x, screen_y);
+                (distance <= self.tolerance).then_some((distance, point))
+            })
+        };
+        if let Some((distance, point)) = shaft_hit
+            && best.is_none_or(|(best_distance, _)| distance < best_distance)
         {
-            let (distance, point) = shaft.distance_to(screen_x, screen_y);
-            if distance <= self.tolerance + 2.0
-                && best.is_none_or(|(best_distance, _)| distance < best_distance)
-            {
-                best = Some((distance, point));
-            }
+            best = Some((distance, point));
         }
         best
     }
@@ -742,13 +756,18 @@ fn clipped_circle_distance(
     best
 }
 
-fn clip_polygon_to_rect(points: &[ScreenPoint], clip: Rect) -> Vec<ScreenPoint> {
-    let mut polygon = points.to_vec();
+fn clip_triangle_to_rect(points: &[ScreenPoint; 3], clip: Rect) -> ([ScreenPoint; 8], usize) {
+    let empty = ScreenPoint { x: 0.0, y: 0.0 };
+    let mut polygon = [empty; 8];
+    polygon[..3].copy_from_slice(points);
+    let mut polygon_len = 3;
+
     for edge in 0..4 {
-        if polygon.is_empty() {
+        if polygon_len == 0 {
             break;
         }
-        let input = std::mem::take(&mut polygon);
+        let mut output = [empty; 8];
+        let mut output_len = 0;
         let inside = |point: ScreenPoint| match edge {
             0 => point.x >= clip.left,
             1 => point.x <= clip.right,
@@ -773,23 +792,34 @@ fn clip_polygon_to_rect(points: &[ScreenPoint], clip: Rect) -> Vec<ScreenPoint> 
                 }
             }
         };
-        let mut previous = *input.last().expect("non-empty polygon");
-        for current in input {
+
+        let mut previous = polygon[polygon_len - 1];
+        for current in polygon[..polygon_len].iter().copied() {
             let previous_inside = inside(previous);
             let current_inside = inside(current);
             match (previous_inside, current_inside) {
-                (true, true) => polygon.push(current),
-                (true, false) => polygon.push(intersection(previous, current)),
+                (true, true) => {
+                    output[output_len] = current;
+                    output_len += 1;
+                }
+                (true, false) => {
+                    output[output_len] = intersection(previous, current);
+                    output_len += 1;
+                }
                 (false, true) => {
-                    polygon.push(intersection(previous, current));
-                    polygon.push(current);
+                    output[output_len] = intersection(previous, current);
+                    output_len += 1;
+                    output[output_len] = current;
+                    output_len += 1;
                 }
                 (false, false) => {}
             }
             previous = current;
         }
+        polygon = output;
+        polygon_len = output_len;
     }
-    polygon
+    (polygon, polygon_len)
 }
 
 fn point_on_segment(point: ScreenPoint, start: ScreenPoint, end: ScreenPoint) -> bool {
@@ -4780,6 +4810,18 @@ mod series_marker_hit_tests {
     }
 
     #[test]
+    fn one_pixel_arrow_shaft_remains_hit_testable() {
+        let mut render = marker(SeriesMarkerShape::ArrowUp);
+        render.arrow_base_width = Some(1.0);
+        let adapter = SeriesMarkerRenderHitTest::new(render, 0.0).unwrap();
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let center = pane_context(&viewport, &layout, 100.0, 63.0);
+        assert_eq!(adapter.hit_test_in_pane(&center).unwrap().distance, 0.0);
+        let outside = pane_context(&viewport, &layout, 100.0, 66.01);
+        assert!(adapter.hit_test_in_pane(&outside).is_none());
+    }
+    #[test]
     fn measured_label_can_be_hit_without_a_glyph() {
         let mut render = marker(SeriesMarkerShape::Circle);
         render.glyph_size = 0.0;
@@ -4819,6 +4861,48 @@ mod series_marker_hit_tests {
         let hit = adapter.hit_test_in_pane(&ctx).unwrap();
         assert!(matches!(hit.kind, HitKind::SeriesMarker { .. }));
         assert_eq!(hit.distance, 0.0);
+    }
+
+    #[test]
+    fn configured_tolerance_is_the_maximum_miss_distance_for_circle_and_arrows() {
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+
+        let circle =
+            SeriesMarkerRenderHitTest::new(marker(SeriesMarkerShape::Circle), 0.0).unwrap();
+        assert!(
+            circle
+                .hit_test_in_pane(&pane_context(&viewport, &layout, 104.0, 60.0))
+                .is_some()
+        );
+        assert!(
+            circle
+                .hit_test_in_pane(&pane_context(&viewport, &layout, 105.01, 60.0))
+                .is_none()
+        );
+
+        let arrow =
+            SeriesMarkerRenderHitTest::new(marker(SeriesMarkerShape::ArrowUp), 0.0).unwrap();
+        assert!(
+            arrow
+                .hit_test_in_pane(&pane_context(&viewport, &layout, 100.0, 56.0))
+                .is_some()
+        );
+        assert!(
+            arrow
+                .hit_test_in_pane(&pane_context(&viewport, &layout, 100.0, 54.99))
+                .is_none()
+        );
+        assert!(
+            arrow
+                .hit_test_in_pane(&pane_context(&viewport, &layout, 100.0, 63.0))
+                .is_some()
+        );
+        assert!(
+            arrow
+                .hit_test_in_pane(&pane_context(&viewport, &layout, 102.01, 63.0))
+                .is_none()
+        );
     }
 
     #[test]
@@ -4971,6 +5055,8 @@ mod series_marker_hit_tests {
             series_markers: vec![good, bad],
             ..RenderLayer::default()
         };
+        assert!(SceneSeriesMarkerHitTestCandidates::new(&layer, f64::NAN).is_none());
+        assert!(SceneSeriesMarkerHitTestCandidates::new(&layer, -1.0).is_none());
         let candidates = SceneSeriesMarkerHitTestCandidates::new(&layer, 1.0).unwrap();
         assert_eq!(candidates.len(), 1);
         let layout = ChartLayout::compute(640.0, 480.0);
@@ -5011,17 +5097,17 @@ mod series_marker_hit_tests {
             ScreenPoint { x: 5.0, y: 0.0 },
             ScreenPoint { x: 5.0, y: 10.0 },
         ];
-        let clipped = clip_polygon_to_rect(&triangle, clip);
-        assert!(clipped.len() >= 3);
-        assert!(clipped.iter().all(|point| {
+        let (clipped, clipped_len) = clip_triangle_to_rect(&triangle, clip);
+        assert!(clipped_len >= 3);
+        assert!(clipped[..clipped_len].iter().all(|point| {
             point.x >= clip.left
                 && point.x <= clip.right
                 && point.y >= clip.top
                 && point.y <= clip.bottom
         }));
-        let (inside_distance, _) = polygon_distance(&clipped, 0.1, 5.0);
+        let (inside_distance, _) = polygon_distance(&clipped[..clipped_len], 0.1, 5.0);
         assert_eq!(inside_distance, 0.0);
-        let (outside_distance, closest) = polygon_distance(&clipped, -1.0, 5.0);
+        let (outside_distance, closest) = polygon_distance(&clipped[..clipped_len], -1.0, 5.0);
         assert!((outside_distance - 1.0).abs() < 1e-9);
         assert_eq!(closest.x, 0.0);
     }
