@@ -1186,21 +1186,9 @@ impl CrosshairLineRenderHitTest {
 }
 
 fn pane_id_at_pointer(ctx: &HitTestContext<'_>) -> Option<PaneId> {
-    let contains_pointer = |rect: Rect| {
-        ctx.screen_x >= rect.left
-            && ctx.screen_x <= rect.right
-            && ctx.screen_y >= rect.top
-            && ctx.screen_y < rect.bottom
-    };
-
-    for pane in &ctx.layout.additional_panes {
-        if contains_pointer(pane.rect) {
-            return Some(pane.pane_id);
-        }
-    }
-
-    let primary = ctx.layout.pane_rect(PaneId::PRIMARY)?;
-    contains_pointer(primary).then_some(PaneId::PRIMARY)
+    let pane_id = ctx.layout.pane_id_at_y(ctx.screen_y)?;
+    let pane_rect = ctx.layout.pane_rect(pane_id)?;
+    (ctx.screen_x >= pane_rect.left && ctx.screen_x <= pane_rect.right).then_some(pane_id)
 }
 
 impl HitTestable for CrosshairLineRenderHitTest {
@@ -3839,9 +3827,15 @@ mod scene_crosshair_line_tests {
 
     #[test]
     fn legacy_hit_testing_routes_crosshair_lines_to_the_pointer_pane() {
-        let (layout, viewport, secondary_id) = setup(true);
+        let (layout, base_viewport, secondary_id) = setup(true);
         let secondary_id = secondary_id.unwrap();
         let secondary = layout.pane_rect(secondary_id).unwrap();
+
+        let mut secondary_vertical = VerticalViewport::new();
+        assert!(secondary_vertical.set_reference(10.0, 30.0));
+        let viewport = base_viewport
+            .clone()
+            .with_pane_vertical_viewports([(secondary_id, secondary_vertical)]);
 
         let primary_render = crosshair(&layout, PaneId::PRIMARY);
         let primary_x = f64::from(primary_render.x);
@@ -3851,13 +3845,9 @@ mod scene_crosshair_line_tests {
         };
         let primary_candidates =
             SceneCrosshairLineHitTestCandidates::new(&primary_layer, 1.0).unwrap();
-        let secondary_pointer = HitTestContext::new(
-            &viewport,
-            &layout,
-            primary_x,
-            secondary.top + secondary.height() / 2.0,
-            100,
-        );
+        let secondary_y = secondary.top + secondary.height() / 2.0;
+        let secondary_pointer =
+            HitTestContext::new(&viewport, &layout, primary_x, secondary_y, 100);
         let vertical_hit = hit_test_objects(&primary_candidates.objects, &secondary_pointer)
             .expect("vertical time line should be selectable in a secondary pane");
         assert_eq!(
@@ -3869,6 +3859,34 @@ mod scene_crosshair_line_tests {
         assert_eq!(
             hit_test_all(&primary_candidates.objects, &secondary_pointer).len(),
             1,
+        );
+
+        let secondary_scale_value = secondary_vertical
+            .coordinate_to_value(secondary_y - secondary.top, 0.0, secondary.height())
+            .unwrap();
+        let expected_secondary_price = secondary_vertical
+            .scale_type()
+            .from_scale_value(secondary_scale_value, secondary_vertical.percentage_base())
+            .unwrap();
+        assert!((vertical_hit.hit.data_point.price - expected_secondary_price).abs() < 1e-9);
+
+        let primary_scale_value = base_viewport
+            .price_at_coordinate(secondary_y - layout.plot.top, 0.0, layout.plot.height())
+            .unwrap();
+        let primary_price = base_viewport
+            .scale_value_to_price(primary_scale_value)
+            .unwrap();
+        assert_ne!(vertical_hit.hit.data_point.price, primary_price);
+
+        let bottom_pointer =
+            HitTestContext::new(&viewport, &layout, primary_x, layout.plot.bottom, 100);
+        let bottom_hit = hit_test_objects(&primary_candidates.objects, &bottom_pointer)
+            .expect("the final pane bottom edge should route to the final pane");
+        assert_eq!(
+            bottom_hit.hit.kind,
+            HitKind::Crosshair {
+                axis: super::super::HitAxis::Time,
+            },
         );
 
         let secondary_render = crosshair(&layout, secondary_id);

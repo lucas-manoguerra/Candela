@@ -419,7 +419,7 @@ impl ChartLayout {
         None
     }
 
-    fn pane_id_at_y(&self, y: f64) -> Option<PaneId> {
+    pub(crate) fn pane_id_at_y(&self, y: f64) -> Option<PaneId> {
         let pane_count = self.additional_panes.len() + 1;
         for index in 0..pane_count {
             let (pane_id, rect) = if index == 0 {

@@ -116,6 +116,10 @@ impl<'a> HitTestContext<'a> {
     }
 
     fn cursor_to_data_in_rect(&self, plot: Rect) -> Option<DataPoint> {
+        self.cursor_to_data_in_rect_for_pane(plot, PaneId::PRIMARY)
+    }
+
+    fn cursor_to_data_in_rect_for_pane(&self, plot: Rect, pane_id: PaneId) -> Option<DataPoint> {
         if self.candle_count == 0 || !self.is_inside_rect(plot) {
             return None;
         }
@@ -125,10 +129,11 @@ impl<'a> HitTestContext<'a> {
             .viewport
             .screen_to_logical(rel_x, self.candle_count.checked_sub(1), plot.width())
             .round();
-        let scale_value = self
-            .viewport
-            .price_at_coordinate(rel_y, 0.0, plot.height())?;
-        let price = self.viewport.scale_value_to_price(scale_value)?;
+        let pane_viewport = self.viewport.vertical_viewport_for_pane(pane_id);
+        let scale_value = pane_viewport.coordinate_to_value(rel_y, 0.0, plot.height())?;
+        let price = pane_viewport
+            .scale_type()
+            .from_scale_value(scale_value, pane_viewport.percentage_base())?;
         Some(DataPoint {
             index: index.clamp(0.0, self.candle_count as f64 - 1.0),
             price,
@@ -173,7 +178,8 @@ impl PaneHitTestContext<'_> {
 
     /// Converts the pointer position using the selected pane's local geometry.
     pub fn cursor_to_data(&self) -> Option<DataPoint> {
-        self.context.cursor_to_data_in_rect(self.plot_rect)
+        self.context
+            .cursor_to_data_in_rect_for_pane(self.plot_rect, self.pane_id)
     }
 }
 
