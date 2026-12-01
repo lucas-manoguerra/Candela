@@ -33,6 +33,7 @@ struct ChartState {
     model: ChartModel,
     interaction: InteractionController,
     needs_fit_content: bool,
+    history_loaded: bool,
 }
 
 impl ChartState {
@@ -52,6 +53,7 @@ impl ChartState {
             model,
             interaction: InteractionController::new(1.0, 1.0),
             needs_fit_content: true,
+            history_loaded: false,
         }
     }
 }
@@ -83,6 +85,7 @@ fn restart_feed(
     chart.candles.clear();
     chart.model.reset_viewports();
     chart.needs_fit_content = true;
+    chart.history_loaded = false;
     chart.status = format!("Loading {} | {}...", chart.symbol, chart.interval);
 }
 
@@ -91,6 +94,7 @@ fn apply_market_events(chart: &mut ChartState, receiver: &mut UnboundedReceiver<
         match event {
             MarketEvent::Historical(candles) => {
                 merge_history(&mut chart.candles, candles);
+                chart.history_loaded = true;
                 chart.status = format!("{} candles | waiting for live stream", chart.candles.len());
             }
             MarketEvent::Update(candle) => {
@@ -452,7 +456,7 @@ fn draw_chart(context: &cairo::Context, width: i32, height: i32, state: &mut Cha
     if !layout.is_valid() {
         return;
     }
-    if state.needs_fit_content {
+    if state.needs_fit_content && state.history_loaded {
         state.model.fit_content(count, layout.plot_width());
         state.needs_fit_content = false;
     }
