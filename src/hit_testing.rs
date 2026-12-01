@@ -473,8 +473,9 @@ pub mod hit_tester;
 pub mod r#trait;
 pub use hit_tester::{
     CandleHitTest, CandleRenderHitTest, HistogramRenderHitTest, HitTesterResult,
-    SceneHitTestCandidates, VolumeRenderHitTest, hit_test_all, hit_test_all_in_pane,
-    hit_test_objects, hit_test_objects_in_pane, hit_test_volume_objects,
+    SceneHitTestCandidates, SceneVolumeHitTestCandidates, VolumeRenderHitTest, hit_test_all,
+    hit_test_all_in_pane, hit_test_all_volume_objects, hit_test_objects, hit_test_objects_in_pane,
+    hit_test_volume_objects,
 };
 pub use r#trait::HitTestable;
 
