@@ -199,7 +199,7 @@ impl InteractionController {
             }
             InteractionEvent::AxisPointerDown(ev) => self.on_axis_pointer_down(viewport, ev),
             InteractionEvent::AxisDoubleClick(ev) => {
-                self.on_axis_double_click(viewport, candle_count, ev)
+                self.on_axis_double_click(viewport, candle_count, ev, pane_id)
             }
             InteractionEvent::PointerUp(ev) => self.on_pointer_up(ev),
             InteractionEvent::PointerDrag(ev) => self.on_pointer_drag(viewport, candle_count, ev),
@@ -330,6 +330,7 @@ impl InteractionController {
         viewport: &mut ChartModel,
         candle_count: usize,
         ev: &AxisDoubleClickEvent,
+        pane_id: PaneId,
     ) -> InteractionResult {
         let enabled = match ev.axis {
             ScaleAxis::Time => self.options.scale.axis_double_click_reset.time,
@@ -340,11 +341,15 @@ impl InteractionController {
         if !enabled
             || self.screen_width <= 0.0
             || self.screen_height <= 0.0
-            || (ev.axis.is_price()
-                && ev.axis.target_series().map_or_else(
-                    || viewport.price_scale_locked(),
-                    |series_id| viewport.vertical_viewport_for_series(series_id).is_locked(),
-                ))
+            || match ev.axis {
+                ScaleAxis::Time => false,
+                ScaleAxis::Price => viewport
+                    .pane_vertical_viewport(pane_id, PriceScaleSide::Right)
+                    .is_none_or(|scale| scale.is_locked()),
+                ScaleAxis::PriceForSeries(series_id) => {
+                    viewport.vertical_viewport_for_series(series_id).is_locked()
+                }
+            }
         {
             return InteractionResult::default();
         }
@@ -355,7 +360,13 @@ impl InteractionController {
                 next.fit_content(candle_count, self.screen_width);
             }
             ScaleAxis::Price => {
-                next.set_price_scale_auto(true);
+                let Some(scale) = next.pane_vertical_viewport_mut(pane_id, PriceScaleSide::Right)
+                else {
+                    return InteractionResult::default();
+                };
+                scale.set_auto_scale(true);
+                let (top_margin, bottom_margin) = scale.margins();
+                let _ = scale.set_margins(top_margin, bottom_margin);
             }
             ScaleAxis::PriceForSeries(series_id) => {
                 next.set_series_price_scale_auto(series_id, true);
@@ -1119,6 +1130,137 @@ mod native_parity_tests {
                 .unwrap(),
             &before
         );
+    }
+    #[test]
+    fn price_axis_double_click_auto_fits_only_the_active_pane() {
+        use crate::pane::PaneId;
+        use crate::price_scale::PriceScaleSide;
+
+        let secondary = PaneId::new(8_201);
+        let other = PaneId::new(8_202);
+        let mut model = ChartModel::new();
+        model.add_pane(secondary, 1.0).unwrap();
+        model.add_pane(other, 1.0).unwrap();
+
+        model.right_vertical_viewport_mut().set_auto_scale(false);
+        model
+            .right_vertical_viewport_mut()
+            .set_zoom_preserving_auto_scale(2.5);
+        model
+            .right_vertical_viewport_mut()
+            .set_offset_preserving_auto_scale(0.5);
+        model
+            .pane_vertical_viewport_mut(other, PriceScaleSide::Right)
+            .unwrap()
+            .set_auto_scale(false);
+        model
+            .pane_vertical_viewport_mut(other, PriceScaleSide::Right)
+            .unwrap()
+            .set_zoom_preserving_auto_scale(3.0);
+        model
+            .pane_vertical_viewport_mut(other, PriceScaleSide::Right)
+            .unwrap()
+            .set_offset_preserving_auto_scale(0.75);
+        model
+            .pane_vertical_viewport_mut(secondary, PriceScaleSide::Right)
+            .unwrap()
+            .set_auto_scale(false);
+        model
+            .pane_vertical_viewport_mut(secondary, PriceScaleSide::Right)
+            .unwrap()
+            .set_zoom_preserving_auto_scale(4.0);
+        model
+            .pane_vertical_viewport_mut(secondary, PriceScaleSide::Right)
+            .unwrap()
+            .set_offset_preserving_auto_scale(0.9);
+
+        let primary_before = *model.right_vertical_viewport();
+        let other_before = *model
+            .pane_vertical_viewport(other, PriceScaleSide::Right)
+            .unwrap();
+        let zoom_x_before = model.zoom_x();
+        let right_offset_before = model.right_offset();
+        let mut controller = InteractionController::new(1_000.0, 600.0);
+        let result = controller.on_event_in_pane_with_geometry(
+            &mut model,
+            100,
+            &InteractionEvent::AxisDoubleClick(AxisDoubleClickEvent {
+                axis: ScaleAxis::Price,
+            }),
+            secondary,
+            200.0,
+            200.0,
+        );
+
+        assert!(result.viewport_changed);
+        assert_eq!(*model.right_vertical_viewport(), primary_before);
+        assert_eq!(
+            model
+                .pane_vertical_viewport(other, PriceScaleSide::Right)
+                .unwrap(),
+            &other_before
+        );
+        let fitted = model
+            .pane_vertical_viewport(secondary, PriceScaleSide::Right)
+            .unwrap();
+        assert!(fitted.is_auto_scaled());
+        assert!((fitted.zoom() - 0.9).abs() < f64::EPSILON);
+        assert_eq!(fitted.offset(), 0.0);
+        assert_eq!(model.zoom_x(), zoom_x_before);
+        assert_eq!(model.right_offset(), right_offset_before);
+    }
+
+    #[test]
+    fn price_axis_double_click_preserves_locked_and_unknown_pane_scales() {
+        use crate::pane::PaneId;
+        use crate::price_scale::PriceScaleSide;
+
+        let pane_id = PaneId::new(8_203);
+        let mut model = ChartModel::new();
+        model.add_pane(pane_id, 1.0).unwrap();
+        let scale = model
+            .pane_vertical_viewport_mut(pane_id, PriceScaleSide::Right)
+            .unwrap();
+        scale.set_auto_scale(false);
+        scale.set_zoom_preserving_auto_scale(2.5);
+        scale.set_offset_preserving_auto_scale(0.5);
+        scale.set_locked(true);
+        let before = *model
+            .pane_vertical_viewport(pane_id, PriceScaleSide::Right)
+            .unwrap();
+        let initial = model.clone();
+        let mut controller = InteractionController::new(1_000.0, 600.0);
+
+        let locked_result = controller.on_event_in_pane_with_geometry(
+            &mut model,
+            100,
+            &InteractionEvent::AxisDoubleClick(AxisDoubleClickEvent {
+                axis: ScaleAxis::Price,
+            }),
+            pane_id,
+            200.0,
+            200.0,
+        );
+        assert!(!locked_result.viewport_changed);
+        assert_eq!(
+            model
+                .pane_vertical_viewport(pane_id, PriceScaleSide::Right)
+                .unwrap(),
+            &before
+        );
+
+        let unknown_result = controller.on_event_in_pane_with_geometry(
+            &mut model,
+            100,
+            &InteractionEvent::AxisDoubleClick(AxisDoubleClickEvent {
+                axis: ScaleAxis::Price,
+            }),
+            PaneId::new(8_204),
+            400.0,
+            200.0,
+        );
+        assert!(!unknown_result.viewport_changed);
+        assert_eq!(model, initial);
     }
     #[test]
     fn native_controller_pans_chart_model_from_pointer_gestures() {
