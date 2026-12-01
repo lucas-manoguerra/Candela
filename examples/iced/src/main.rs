@@ -36,7 +36,11 @@ const VOLUME_SERIES: SeriesId = SeriesId::new(2);
 enum Message {
     SymbolChanged(String),
     IntervalChanged(Interval),
-    Market(MarketEvent),
+    Market {
+        symbol: String,
+        interval: Interval,
+        event: MarketEvent,
+    },
     PaneResized(pane_grid::ResizeEvent),
 }
 
@@ -87,26 +91,37 @@ impl TradingExample {
                     self.status = format!("Loading {} | {}...", self.symbol, self.interval);
                 }
             }
-            Message::Market(MarketEvent::Historical(candles)) => {
-                merge_history(&mut self.candles, candles);
-                self.status = format!("{} candles | waiting for live stream", self.candles.len());
-            }
-            Message::Market(MarketEvent::Update(candle)) => {
-                if let Some(last) = self.candles.last_mut() {
-                    if last.open_time_ms == candle.open_time_ms {
-                        *last = candle;
-                    } else if candle.open_time_ms > last.open_time_ms {
-                        self.candles.push(candle);
+            Message::Market {
+                symbol,
+                interval,
+                event,
+            } => {
+                if symbol == self.symbol && interval == self.interval {
+                    match event {
+                        MarketEvent::Historical(candles) => {
+                            merge_history(&mut self.candles, candles);
+                            self.status =
+                                format!("{} candles | waiting for live stream", self.candles.len());
+                        }
+                        MarketEvent::Update(candle) => {
+                            if let Some(last) = self.candles.last_mut() {
+                                if last.open_time_ms == candle.open_time_ms {
+                                    *last = candle;
+                                } else if candle.open_time_ms > last.open_time_ms {
+                                    self.candles.push(candle);
+                                }
+                            } else {
+                                self.candles.push(candle);
+                            }
+                            if self.candles.len() > 500 {
+                                self.candles.remove(0);
+                            }
+                        }
+                        MarketEvent::Status(status) => self.status = status,
+                        MarketEvent::Error(error) => self.status = error,
                     }
-                } else {
-                    self.candles.push(candle);
-                }
-                if self.candles.len() > 500 {
-                    self.candles.remove(0);
                 }
             }
-            Message::Market(MarketEvent::Status(status)) => self.status = status,
-            Message::Market(MarketEvent::Error(error)) => self.status = error,
             Message::PaneResized(event) => self.panes.resize(event.split, event.ratio),
         }
         iced::Task::none()
@@ -177,12 +192,23 @@ impl TradingExample {
 
 fn market_feed(data: &(String, Interval)) -> Pin<Box<dyn Stream<Item = Message> + Send>> {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(run_market_feed(data.0.clone(), data.1, sender));
-    Box::pin(stream::unfold(receiver, |mut receiver| async move {
-        receiver
-            .recv()
-            .await
-            .map(|event| (Message::Market(event), receiver))
+    let symbol = data.0.clone();
+    let interval = data.1;
+    tokio::spawn(run_market_feed(symbol.clone(), interval, sender));
+    Box::pin(stream::unfold(receiver, move |mut receiver| {
+        let symbol = symbol.clone();
+        async move {
+            receiver.recv().await.map(|event| {
+                (
+                    Message::Market {
+                        symbol,
+                        interval,
+                        event,
+                    },
+                    receiver,
+                )
+            })
+        }
     }))
 }
 
@@ -475,6 +501,17 @@ fn paint_layer(
             } else {
                 TextAlignment::Left
             },
+            Vertical::Center,
+        );
+    }
+    for label in &overlay.volume_axis_labels {
+        draw_text(
+            frame,
+            &label.text,
+            label.x,
+            label.y,
+            label.color,
+            TextAlignment::Left,
             Vertical::Center,
         );
     }
