@@ -6,6 +6,7 @@ use super::{HitTestContext, PaneHitTestContext, PaneHitTestObject};
 use crate::coordinates::{DataPoint, ScreenPoint};
 use crate::layout::Rect;
 use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
+use crate::scene::{HistogramRenderLayer, RenderLayer, SeriesRenderLayer};
 
 #[derive(Debug, Clone)]
 /// A hit-test result paired with the index of the matched object.
@@ -433,6 +434,152 @@ impl HitTestable for HistogramRenderHitTest {
             ctx.cursor_to_data()?,
             ctx.plot_rect(),
         )
+    }
+}
+
+enum SceneSeriesLayerRef<'a> {
+    Candlestick(&'a SeriesRenderLayer),
+    Histogram(&'a HistogramRenderLayer),
+}
+
+impl SceneSeriesLayerRef<'_> {
+    fn z_order(&self) -> usize {
+        match self {
+            Self::Candlestick(layer) => layer.z_order,
+            Self::Histogram(layer) => layer.z_order,
+        }
+    }
+}
+
+enum SceneHitTestObject {
+    Candlestick {
+        series_id: HitSeriesId,
+        adapter: CandleRenderHitTest,
+    },
+    Histogram(HistogramRenderHitTest),
+}
+
+impl SceneHitTestObject {
+    fn with_series_identity(mut hit: HitResult, series_id: HitSeriesId) -> HitResult {
+        hit.kind = HitKind::Series { series_id };
+        hit
+    }
+}
+
+impl HitTestable for SceneHitTestObject {
+    fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        match self {
+            Self::Candlestick { series_id, adapter } => adapter
+                .hit_test(ctx)
+                .map(|hit| Self::with_series_identity(hit, *series_id)),
+            Self::Histogram(adapter) => adapter.hit_test(ctx),
+        }
+    }
+
+    fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        match self {
+            Self::Candlestick { series_id, adapter } => adapter
+                .hit_test_in_pane(ctx)
+                .map(|hit| Self::with_series_identity(hit, *series_id)),
+            Self::Histogram(adapter) => adapter.hit_test_in_pane(ctx),
+        }
+    }
+}
+
+/// Pane-scoped hit-test candidates composed from a renderer-neutral [`RenderLayer`].
+///
+/// Candlestick and histogram series are merged by their shared series z-order before their
+/// rendered bars are expanded into hit-test candidates. Nearest-hit and all-hits queries use
+/// the owning pane's geometry and cursor-to-data mapping.
+pub struct SceneHitTestCandidates {
+    objects: Vec<PaneHitTestObject<SceneHitTestObject>>,
+}
+
+impl SceneHitTestCandidates {
+    /// Builds hit-test candidates from the visible candlestick and histogram render layers.
+    ///
+    /// Returns `None` when `tolerance` is negative or non-finite. Invalid or degenerate
+    /// primitives are ignored; an otherwise valid empty layer produces an empty candidate set.
+    pub fn new(layer: &RenderLayer, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+
+        let mut series_layers = layer
+            .series
+            .iter()
+            .map(SceneSeriesLayerRef::Candlestick)
+            .chain(
+                layer
+                    .histogram_series
+                    .iter()
+                    .map(SceneSeriesLayerRef::Histogram),
+            )
+            .collect::<Vec<_>>();
+        series_layers.sort_by_key(SceneSeriesLayerRef::z_order);
+
+        let mut objects = Vec::new();
+        for series_layer in series_layers {
+            match series_layer {
+                SceneSeriesLayerRef::Candlestick(layer) => {
+                    let series_id = HitSeriesId(layer.series_id.value());
+                    for render in &layer.candles {
+                        let Some(adapter) = CandleRenderHitTest::new(*render, tolerance) else {
+                            continue;
+                        };
+                        if adapter.body_rect().is_none() && adapter.wick_rect().is_none() {
+                            continue;
+                        }
+                        objects.push(PaneHitTestObject::new(
+                            layer.pane_id,
+                            SceneHitTestObject::Candlestick { series_id, adapter },
+                        ));
+                    }
+                }
+                SceneSeriesLayerRef::Histogram(layer) => {
+                    let series_id = HitSeriesId(layer.series_id.value());
+                    for render in &layer.bars {
+                        let Some(adapter) =
+                            HistogramRenderHitTest::new(*render, series_id, tolerance)
+                        else {
+                            continue;
+                        };
+                        if adapter.bar_rect().is_none() {
+                            continue;
+                        }
+                        objects.push(PaneHitTestObject::new(
+                            layer.pane_id,
+                            SceneHitTestObject::Histogram(adapter),
+                        ));
+                    }
+                }
+            }
+        }
+
+        Some(Self { objects })
+    }
+
+    /// Returns the number of valid rendered primitives represented by these candidates.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Returns whether no valid rendered primitives were found.
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// Returns the nearest hit in the selected pane, preferring the front-most series on ties.
+    pub fn hit_test(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        hit_test_objects_in_pane(&self.objects, ctx).map(|result| result.hit)
+    }
+
+    /// Returns every hit in the selected pane, ordered front-to-back by series z-order.
+    pub fn hit_test_all(&self, ctx: &PaneHitTestContext<'_>) -> Vec<HitResult> {
+        hit_test_all_in_pane(&self.objects, ctx)
+            .into_iter()
+            .map(|(_, hit)| hit)
+            .collect()
     }
 }
 
@@ -1123,6 +1270,171 @@ mod rendered_candle_tests {
 
         assert!((hit.data_point.price - 150.0).abs() < 1.0);
         assert_eq!(hit.data_point.index, 7.0);
+    }
+}
+
+#[cfg(test)]
+mod scene_candidate_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::pane::{PaneCollection, PaneId};
+    use crate::scene::ChartViewportSnapshot;
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn candle(index: usize, x: f32, y: f32) -> CandleRender {
+        CandleRender {
+            index,
+            open_y: y - 3.0,
+            high_y: y - 10.0,
+            low_y: y + 10.0,
+            close_y: y + 3.0,
+            center_x: x,
+            body_width: 8.0,
+            wick_width: 2.0,
+            color: crate::rendering::RenderColor::GREEN,
+            volume: 100.0,
+        }
+    }
+
+    fn histogram(index: usize, x: f32, y: f32) -> HistogramBarRender {
+        HistogramBarRender {
+            index,
+            center_x: x,
+            top_y: y - 5.0,
+            bottom_y: y + 5.0,
+            width: 8.0,
+            color: crate::rendering::RenderColor::RED,
+        }
+    }
+
+    fn setup() -> (ChartLayout, ChartViewportSnapshot, PaneId) {
+        let secondary_id = PaneId::new(72);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(secondary_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes(1_920.0, 1_080.0, panes.panes());
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), vertical);
+        (layout, viewport, secondary_id)
+    }
+
+    #[test]
+    fn scene_candidates_merge_candles_and_histograms_by_shared_z_order() {
+        let (layout, viewport, pane_id) = setup();
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() / 2.0;
+        let y = pane.top + pane.height() / 2.0;
+        let ctx = HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let layer = RenderLayer {
+            series: vec![SeriesRenderLayer {
+                series_id: crate::series::SeriesId::new(10),
+                pane_id,
+                price_scale_id: None,
+                z_order: 0,
+                candles: vec![candle(12, x as f32, y as f32)],
+            }],
+            histogram_series: vec![HistogramRenderLayer {
+                series_id: crate::series::SeriesId::new(20),
+                pane_id,
+                price_scale_id: None,
+                z_order: 1,
+                bars: vec![histogram(12, x as f32, y as f32)],
+            }],
+            ..RenderLayer::default()
+        };
+        let candidates = SceneHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert_eq!(candidates.len(), 2);
+        let hit = candidates.hit_test(&ctx).unwrap();
+        assert_eq!(
+            hit.kind,
+            HitKind::Series {
+                series_id: HitSeriesId(20)
+            }
+        );
+        let all = candidates.hit_test_all(&ctx);
+        assert_eq!(all.len(), 2);
+        assert_eq!(
+            all[0].kind,
+            HitKind::Series {
+                series_id: HitSeriesId(20)
+            }
+        );
+        assert_eq!(
+            all[1].kind,
+            HitKind::Series {
+                series_id: HitSeriesId(10)
+            }
+        );
+
+        let mut reordered = layer.clone();
+        reordered.histogram_series[0].z_order = 0;
+        reordered.series[0].z_order = 1;
+        let candidates = SceneHitTestCandidates::new(&reordered, 1.0).unwrap();
+        assert_eq!(
+            candidates.hit_test(&ctx).unwrap().kind,
+            HitKind::Series {
+                series_id: HitSeriesId(10)
+            }
+        );
+    }
+
+    #[test]
+    fn scene_candidates_restrict_hits_to_their_owning_pane() {
+        let (layout, viewport, pane_id) = setup();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary = layout.pane_rect(pane_id).unwrap();
+        let x = secondary.left + secondary.width() / 2.0;
+        let y = secondary.top + secondary.height() / 2.0;
+        let ctx = HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y, 100).unwrap();
+        let layer = RenderLayer {
+            series: vec![SeriesRenderLayer {
+                series_id: crate::series::SeriesId::new(10),
+                pane_id: PaneId::PRIMARY,
+                price_scale_id: None,
+                z_order: 0,
+                candles: vec![candle(
+                    12,
+                    x as f32,
+                    (primary.top + primary.height() / 2.0) as f32,
+                )],
+            }],
+            ..RenderLayer::default()
+        };
+        let candidates = SceneHitTestCandidates::new(&layer, 20.0).unwrap();
+        assert!(candidates.hit_test(&ctx).is_none());
+        assert!(candidates.hit_test_all(&ctx).is_empty());
+    }
+
+    #[test]
+    fn scene_candidate_builder_rejects_invalid_tolerance_and_skips_invalid_primitives() {
+        let empty = RenderLayer::default();
+        assert!(SceneHitTestCandidates::new(&empty, f64::NAN).is_none());
+        assert!(SceneHitTestCandidates::new(&empty, -1.0).is_none());
+        let (layout, _, pane_id) = setup();
+        let y = layout.pane_rect(pane_id).unwrap().top as f32;
+        let layer = RenderLayer {
+            series: vec![SeriesRenderLayer {
+                series_id: crate::series::SeriesId::new(10),
+                pane_id,
+                price_scale_id: None,
+                z_order: 0,
+                candles: vec![candle(12, f32::NAN, y)],
+            }],
+            histogram_series: vec![HistogramRenderLayer {
+                series_id: crate::series::SeriesId::new(20),
+                pane_id,
+                price_scale_id: None,
+                z_order: 1,
+                bars: vec![HistogramBarRender {
+                    width: 0.0,
+                    ..histogram(12, 500.0, y)
+                }],
+            }],
+            ..RenderLayer::default()
+        };
+        let candidates = SceneHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert!(candidates.is_empty());
     }
 }
 
