@@ -130,10 +130,7 @@ impl<'a> HitTestContext<'a> {
             .screen_to_logical(rel_x, self.candle_count.checked_sub(1), plot.width())
             .round();
         let pane_viewport = self.viewport.vertical_viewport_for_pane(pane_id);
-        let scale_value = pane_viewport.coordinate_to_value(rel_y, 0.0, plot.height())?;
-        let price = pane_viewport
-            .scale_type()
-            .from_scale_value(scale_value, pane_viewport.percentage_base())?;
+        let price = pane_viewport.coordinate_to_value(rel_y, 0.0, plot.height())?;
         Some(DataPoint {
             index: index.clamp(0.0, self.candle_count as f64 - 1.0),
             price,
