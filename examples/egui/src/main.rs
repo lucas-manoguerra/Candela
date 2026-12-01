@@ -1,16 +1,20 @@
 use candela_chart::{
     ChartModel, ChartScene, ChartSceneConfig,
-    histogram::HistogramSeries,
+    interaction::{
+        InteractionEvent, Modifiers, PointerButton, PointerDownEvent, PointerDragEvent,
+        PointerUpEvent, ScrollEvent, controller::InteractionController,
+    },
     layout::ChartLayout,
+    pane::PaneId,
     scene::RenderLayer,
-    series::{CandlestickSeries, SeriesId},
+    series::SeriesId,
 };
 
 use candela_example_support::{
     Interval, MarketCandle, MarketEvent, merge_history, run_market_feed,
 };
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use tokio::{
     runtime::Runtime,
@@ -39,6 +43,12 @@ struct TradingExample {
     candles: Vec<MarketCandle>,
 
     status: String,
+
+    model: ChartModel,
+
+    interaction: InteractionController,
+
+    needs_fit_content: bool,
 }
 
 impl TradingExample {
@@ -46,6 +56,16 @@ impl TradingExample {
         let runtime = Runtime::new().expect("create Tokio runtime");
 
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+
+        let mut model = ChartModel::new();
+        model
+            .add_series(candela_chart::series::CandlestickSeries::new(CANDLE_SERIES))
+            .expect("add candle series");
+        model
+            .add_histogram_series(candela_chart::histogram::HistogramSeries::new(
+                VOLUME_SERIES,
+            ))
+            .expect("add volume series");
 
         let mut app = Self {
             runtime,
@@ -63,6 +83,12 @@ impl TradingExample {
             candles: Vec::new(),
 
             status: "Connecting to Binance...".to_owned(),
+
+            model,
+
+            interaction: InteractionController::new(1.0, 1.0),
+
+            needs_fit_content: true,
         };
 
         app.restart_feed();
@@ -76,6 +102,8 @@ impl TradingExample {
         }
 
         self.candles.clear();
+
+        self.needs_fit_content = true;
 
         self.status = format!("Loading {} | {}...", self.symbol, self.interval);
 
@@ -168,45 +196,50 @@ impl eframe::App for TradingExample {
             });
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let available = ui.available_size();
-
-                let sidebar_width = 64.0_f32.min(available.x.max(0.0));
-
-                let chart_width = (available.x - sidebar_width).max(1.0);
-
-                ui.allocate_ui_with_layout(
-                    Vec2::new(chart_width, available.y),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| draw_chart(ui, &self.candles, self.interval),
-                );
-
-                ui.allocate_ui_with_layout(
-                    Vec2::new(sidebar_width, available.y),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.painter()
-                            .rect_filled(ui.max_rect(), 0.0, Color32::from_rgb(19, 25, 36));
-
-                        ui.painter().line_segment(
-                            [ui.max_rect().left_top(), ui.max_rect().left_bottom()],
-                            Stroke::new(1.0_f32, Color32::from_rgb(42, 51, 66)),
-                        );
-                    },
+        egui::SidePanel::right("chart-sidebar")
+            .resizable(true)
+            .default_width(64.0)
+            .min_width(40.0)
+            .show(ctx, |ui| {
+                ui.painter()
+                    .rect_filled(ui.max_rect(), 0.0, Color32::from_rgb(19, 25, 36));
+                ui.painter().line_segment(
+                    [ui.max_rect().left_top(), ui.max_rect().left_bottom()],
+                    Stroke::new(1.0_f32, Color32::from_rgb(42, 51, 66)),
                 );
             });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let chart_rect = ui.available_rect_before_wrap();
+            draw_chart(
+                ui,
+                chart_rect,
+                &self.candles,
+                self.interval,
+                &mut self.model,
+                &mut self.interaction,
+                &mut self.needs_fit_content,
+            );
         });
 
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
 }
 
-fn draw_chart(ui: &mut egui::Ui, candles: &[MarketCandle], interval: Interval) {
-    let available = ui.available_size().max(Vec2::new(180.0, 120.0));
-
-    let (rect, _) = ui.allocate_exact_size(available, Sense::hover());
-
+fn draw_chart(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    candles: &[MarketCandle],
+    interval: Interval,
+    model: &mut ChartModel,
+    interaction: &mut InteractionController,
+    needs_fit_content: &mut bool,
+) {
+    let response = ui.interact(
+        rect,
+        ui.id().with("candela-chart-canvas"),
+        egui::Sense::click_and_drag(),
+    );
     let painter = ui.painter_at(rect);
 
     painter.rect_filled(rect, 0.0, Color32::from_rgb(12, 17, 27));
@@ -223,26 +256,16 @@ fn draw_chart(ui: &mut egui::Ui, candles: &[MarketCandle], interval: Interval) {
         return;
     }
 
-    let mut candle_series = CandlestickSeries::new(CANDLE_SERIES);
-
-    let mut volume_series = HistogramSeries::new(VOLUME_SERIES);
-
     let mut candle_points = Vec::with_capacity(candles.len());
-
     let mut volume_points = Vec::with_capacity(candles.len());
-
     let mut min_price = f64::INFINITY;
-
     let mut max_price = f64::NEG_INFINITY;
 
     for candle in candles {
         if let Some((ohlc, volume)) = candle.to_chart_points(interval) {
             min_price = min_price.min(candle.low);
-
             max_price = max_price.max(candle.high);
-
             candle_points.push(ohlc);
-
             volume_points.push(volume);
         }
     }
@@ -250,42 +273,127 @@ fn draw_chart(ui: &mut egui::Ui, candles: &[MarketCandle], interval: Interval) {
     if candle_points.is_empty() {
         return;
     }
+
     let logical_count = candle_points.len();
-
-    if candle_series.replace_all(candle_points).is_err()
-        || volume_series.replace_all(volume_points).is_err()
-    {
-        return;
-    }
-
-    let mut model = ChartModel::new();
-
-    if model.add_series(candle_series).is_err()
-        || model.add_histogram_series(volume_series).is_err()
+    if model
+        .replace_paired_points(CANDLE_SERIES, candle_points, VOLUME_SERIES, volume_points)
+        .is_err()
     {
         return;
     }
 
     let layout = ChartLayout::compute(rect.width() as f64, rect.height() as f64);
-
     if !layout.is_valid() {
         return;
     }
 
-    let _ = model
-        .horizontal_viewport_mut()
-        .fit_content(logical_count, layout.plot_width());
+    if *needs_fit_content {
+        let _ = model.fit_content(logical_count, layout.plot_width());
+        *needs_fit_content = false;
+    }
 
-    let padding = (max_price - min_price).abs() * 0.04;
-
-    let padding = padding.max(max_price.abs() * 0.0005).max(0.000001);
-
+    let padding = ((max_price - min_price).abs() * 0.04)
+        .max(max_price.abs() * 0.0005)
+        .max(0.000001);
     let _ = model
         .vertical_viewport_mut()
         .update_auto_range(min_price - padding, max_price + padding);
 
+    interaction.set_screen_size(rect.width() as f64, rect.height() as f64);
+    let pointer = ui.input(|input| input.pointer.interact_pos());
+    let local_pointer = pointer.map(|point| (point.x - rect.left(), point.y - rect.top()));
+    let modifiers = ui.input(|input| Modifiers {
+        shift: input.modifiers.shift,
+        ctrl: input.modifiers.ctrl,
+        alt: input.modifiers.alt,
+    });
+
+    if response.hovered()
+        && let Some((x, y)) = local_pointer
+    {
+        for (button, egui_button) in [
+            (PointerButton::Primary, egui::PointerButton::Primary),
+            (PointerButton::Secondary, egui::PointerButton::Secondary),
+        ] {
+            if ui.input(|input| input.pointer.button_pressed(egui_button)) {
+                let event = InteractionEvent::PointerDown(PointerDownEvent {
+                    button,
+                    x: x as f64,
+                    y: y as f64,
+                    modifiers,
+                });
+                let _ = interaction.on_event_in_pane_with_geometry(
+                    model,
+                    logical_count,
+                    &event,
+                    PaneId::PRIMARY,
+                    layout.plot.top,
+                    layout.plot.height(),
+                );
+            }
+        }
+    }
+
+    if response.dragged()
+        && let Some((x, y)) = local_pointer
+    {
+        let event = InteractionEvent::PointerDrag(PointerDragEvent {
+            x: x as f64,
+            y: y as f64,
+        });
+        let _ = interaction.on_event_in_pane_with_geometry(
+            model,
+            logical_count,
+            &event,
+            PaneId::PRIMARY,
+            layout.plot.top,
+            layout.plot.height(),
+        );
+    }
+
+    for (button, egui_button) in [
+        (PointerButton::Primary, egui::PointerButton::Primary),
+        (PointerButton::Secondary, egui::PointerButton::Secondary),
+    ] {
+        if ui.input(|input| input.pointer.button_released(egui_button)) {
+            let event = InteractionEvent::PointerUp(PointerUpEvent { button });
+            let _ = interaction.on_event_in_pane_with_geometry(
+                model,
+                logical_count,
+                &event,
+                PaneId::PRIMARY,
+                layout.plot.top,
+                layout.plot.height(),
+            );
+        }
+    }
+
+    if response.hovered()
+        && let Some((x, y)) = local_pointer
+    {
+        let delta = ui.input(|input| input.smooth_scroll_delta);
+        if delta != Vec2::ZERO {
+            let event = InteractionEvent::Scroll(ScrollEvent {
+                delta_x: delta.x as f64,
+                delta_y: delta.y as f64,
+                axis: None,
+                x: x as f64,
+                y: y as f64,
+                modifiers,
+            });
+            let _ = interaction.on_event_in_pane_with_geometry(
+                model,
+                logical_count,
+                &event,
+                PaneId::PRIMARY,
+                layout.plot.top,
+                layout.plot.height(),
+            );
+        }
+    }
+
     let scene = match ChartScene::from_model(
-        &model,
+        model,
         CANDLE_SERIES,
         VOLUME_SERIES,
         ChartSceneConfig {

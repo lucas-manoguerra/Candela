@@ -288,32 +288,23 @@ fn retry_schedule(current_seconds: u64, connected_for: Duration) -> (u64, u64) {
     }
 }
 
-/// Loads 500 historical candles, then follows the public Binance kline stream.
-/// Backfills recent history after reconnects and uses capped exponential backoff.
+/// Subscribes to the public Binance kline stream, then loads 500 historical candles.
+/// Retries failed history snapshots, backfills after reconnects, and uses capped backoff.
 pub async fn run_market_feed(
     symbol: String,
     interval: Interval,
     sender: UnboundedSender<MarketEvent>,
 ) {
     let client = Client::new();
-    match fetch_historical(&client, &symbol, interval).await {
-        Ok(candles) => {
-            if sender.send(MarketEvent::Historical(candles)).is_err() {
-                return;
-            }
-        }
-        Err(error) => {
-            let _ = sender.send(MarketEvent::Error(error));
-        }
-    }
-
     let stream_url = format!(
         "{STREAM_BASE}/{}@kline_{}",
         symbol.to_ascii_lowercase(),
         interval.as_str()
     );
     let mut retry_seconds = 1_u64;
-    let mut backfill_on_reconnect = false;
+    // Subscribe first, then fetch history so the WebSocket buffers updates while REST loads.
+    // The same retry path handles initial REST failures and reconnect backfills.
+    let mut backfill_on_reconnect = true;
     loop {
         if sender.is_closed() {
             return;
