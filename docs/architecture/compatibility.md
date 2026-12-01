@@ -14,6 +14,11 @@ A feature is considered at parity only when relevant upstream behavior and edge 
 
 Parity work is tracked through GitHub issues labeled parity and the project roadmap. Do not describe the project as fully compatible until the supported scope has been verified.
 
+## Public model integration surface
+
+`ChartModel::series_by_id`, `ChartModel::iter_series`, and `ChartModel::time_scale` provide borrowed, read-only access to registered series and the exact shared logical time domain. `ChartSeriesRef` identifies the concrete series kind without exposing the internal registry. `autoscale::calculate_visible_candlestick_price_range` accepts a `ChartModel` directly and applies Candela's candlestick-only visible-range policy. These APIs let downstream crates use the chart model as their source of truth without duplicating observations or reconstructing timestamp indices.
+
+Candela remains pre-1.0 and its public API is not yet semver-stable. These methods are supported public integration points in the current release, but their signatures may change before 1.0; breaking changes will be documented. The registry implementation remains private.
 ## Known boundaries
 
 The current implementation has a native model, renderer-neutral scene and geometry contracts, multi-axis layout with independent render bundles for each visible axis, independent default and overlay viewport state, scale-specific interaction routing, and calendar-aware weighted time-axis tick selection over the shared logical time scale. Candlestick and histogram series are composed independently through their assigned default or overlay transforms, including sparse shared-time indices. Histogram output carries explicit top/bottom geometry relative to its configurable baseline (zero by default), and configured baselines participate in autoscaling; the legacy paired-volume output remains available for compatibility. Dedicated histogram panel assignment and volume-panel semantics remain incomplete, as do adaptive logarithmic formula lifecycle, full time-scale label measurement and edge behavior, multiple panes, and the full crosshair and marker semantics of the reference library.

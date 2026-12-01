@@ -129,13 +129,14 @@ pub fn calculate_visible_price_range(
 
 /// Calculates a visible price range from candlestick observations only.
 pub fn calculate_visible_candlestick_price_range(
-    collection: &SeriesCollection,
+    model: &ChartModel,
     visible_range: LogicalRange,
     candlestick_mode: CandlestickAutoscaleMode,
 ) -> Result<AutoscaleResult, AutoscaleError> {
     calculate_range_for_series(
-        collection,
-        collection
+        model.series(),
+        model
+            .series()
             .iter()
             .filter(|series| matches!(series, ChartSeriesRef::Candlestick(_))),
         visible_range,
@@ -678,13 +679,13 @@ mod tests {
         histogram_series
             .replace_all([histogram(0, 10_000.0)])
             .unwrap();
-        let mut collection = SeriesCollection::new();
-        collection.add_series(candles).unwrap();
-        collection.add_histogram_series(histogram_series).unwrap();
+        let mut model = ChartModel::new();
+        model.add_series(candles).unwrap();
+        model.add_histogram_series(histogram_series).unwrap();
 
         assert_eq!(
             calculate_visible_candlestick_price_range(
-                &collection,
+                &model,
                 LogicalRange::new(0.0, 0.0).unwrap(),
                 CandlestickAutoscaleMode::HighLow,
             ),

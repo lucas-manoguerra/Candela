@@ -93,7 +93,7 @@ pub use scene::{
 };
 
 /// Series variants and errors returned by the model's series registry.
-pub use series_collection::{ChartSeries, SeriesCollectionError};
+pub use series_collection::{ChartSeries, ChartSeriesRef, SeriesCollectionError};
 
 /// Styling options used when converting series into renderer-neutral output.
 pub use series_rendering::SeriesRenderStyle;

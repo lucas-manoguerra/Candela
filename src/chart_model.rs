@@ -241,6 +241,71 @@ impl ChartModel {
         Ok(())
     }
 
+    /// Replaces all observations in a registered candlestick series.
+    pub fn replace_candlestick_points<I>(
+        &mut self,
+        id: SeriesId,
+        points: I,
+    ) -> Result<(), ChartModelError>
+    where
+        I: IntoIterator<Item = CandlestickPoint>,
+    {
+        self.series.replace_candlestick_points(id, points)?;
+        Ok(())
+    }
+
+    /// Replaces all observations in a registered histogram series.
+    pub fn replace_histogram_points<I>(
+        &mut self,
+        id: SeriesId,
+        points: I,
+    ) -> Result<(), ChartModelError>
+    where
+        I: IntoIterator<Item = HistogramPoint>,
+    {
+        self.series.replace_histogram_points(id, points)?;
+        Ok(())
+    }
+
+    /// Inserts or replaces one observation in a candlestick series.
+    pub fn upsert_candlestick_point(
+        &mut self,
+        id: SeriesId,
+        point: CandlestickPoint,
+    ) -> Result<(), ChartModelError> {
+        self.series.upsert_candlestick_point(id, point)?;
+        Ok(())
+    }
+
+    /// Inserts or replaces one observation in a histogram series.
+    pub fn upsert_histogram_point(
+        &mut self,
+        id: SeriesId,
+        point: HistogramPoint,
+    ) -> Result<(), ChartModelError> {
+        self.series.upsert_histogram_point(id, point)?;
+        Ok(())
+    }
+
+    /// Appends or replaces the latest observation in a candlestick series.
+    pub fn update_last_candlestick_point(
+        &mut self,
+        id: SeriesId,
+        point: CandlestickPoint,
+    ) -> Result<(), ChartModelError> {
+        self.series.update_last_candlestick_point(id, point)?;
+        Ok(())
+    }
+
+    /// Appends or replaces the latest observation in a histogram series.
+    pub fn update_last_histogram_point(
+        &mut self,
+        id: SeriesId,
+        point: HistogramPoint,
+    ) -> Result<(), ChartModelError> {
+        self.series.update_last_histogram_point(id, point)?;
+        Ok(())
+    }
     /// Removes a series and its scale assignment, returning the removed series when present.
     pub fn remove_series(&mut self, id: SeriesId) -> Option<ChartSeries> {
         let removed = self.series.remove_series(id)?;
@@ -601,6 +666,21 @@ impl ChartModel {
     }
     pub(crate) fn series(&self) -> &SeriesCollection {
         &self.series
+    }
+
+    /// Returns a read-only view of a series identified by its stable ID.
+    pub fn series_by_id(&self, id: SeriesId) -> Option<crate::ChartSeriesRef<'_>> {
+        self.series.series(id)
+    }
+
+    /// Iterates over all registered series in drawing order.
+    pub fn iter_series(&self) -> impl Iterator<Item = crate::ChartSeriesRef<'_>> {
+        self.series.iter()
+    }
+
+    /// Returns the shared logical time scale used by all registered series.
+    pub fn time_scale(&self) -> &crate::time_scale::TimeScale {
+        self.series.time_scale()
     }
 
     /// Returns the series targets for each visible left and right price-axis column.
