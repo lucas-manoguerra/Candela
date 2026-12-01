@@ -1,7 +1,9 @@
 use candela_chart::RenderColor;
 use candela_chart::chart_model::ChartModelError;
 use candela_chart::histogram::{HistogramPoint, HistogramSeries};
-use candela_chart::hit_testing::{HitKind, HitTestContext, SceneSeriesMarkerHitTestCandidates};
+use candela_chart::hit_testing::{
+    HitKind, HitTestContext, SceneHitTestCandidates, SceneSeriesMarkerHitTestCandidates,
+};
 use candela_chart::horizontal_viewport::HorizontalViewport;
 use candela_chart::layout::ChartLayout;
 use candela_chart::scene::{
@@ -191,6 +193,7 @@ fn public_scene_marker_hit_testing_returns_marker_identity_and_market_coordinate
     let layer = scene.build_series_layer(&layout);
     let marker = layer.series_markers.first().unwrap();
     let candidates = SceneSeriesMarkerHitTestCandidates::new(&layer, 0.0).unwrap();
+    let selection = SceneHitTestCandidates::new(&layer, 0.0).unwrap();
     let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), VerticalViewport::new());
     let context = HitTestContext::new_for_pane(
         &viewport,
@@ -202,6 +205,8 @@ fn public_scene_marker_hit_testing_returns_marker_identity_and_market_coordinate
     )
     .unwrap();
     let hit = candidates.hit_test(&context).unwrap().hit;
+    let selected = selection.hit_test(&context).unwrap();
+    assert_eq!(selected.kind, hit.kind);
     assert_eq!(
         hit.kind,
         HitKind::SeriesMarker {

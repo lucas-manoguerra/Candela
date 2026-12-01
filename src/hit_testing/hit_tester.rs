@@ -1853,9 +1853,14 @@ impl SceneSeriesLayerRef<'_> {
 enum SceneHitTestObject {
     Candlestick {
         series_id: HitSeriesId,
+        series_z_order: usize,
         adapter: CandleRenderHitTest,
     },
-    Histogram(HistogramRenderHitTest),
+    Histogram {
+        series_id: HitSeriesId,
+        series_z_order: usize,
+        adapter: HistogramRenderHitTest,
+    },
 }
 
 impl SceneHitTestObject {
@@ -1868,7 +1873,9 @@ impl SceneHitTestObject {
 impl HitTestable for SceneHitTestObject {
     fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
         match self {
-            Self::Candlestick { series_id, adapter } => {
+            Self::Candlestick {
+                series_id, adapter, ..
+            } => {
                 let pane_id = ctx.layout.pane_id_at_y(ctx.screen_y)?;
                 let pane_rect = ctx.layout.pane_rect(pane_id)?;
                 adapter
@@ -1880,13 +1887,15 @@ impl HitTestable for SceneHitTestObject {
                     )
                     .map(|hit| Self::with_series_identity(hit, *series_id))
             }
-            Self::Histogram(adapter) => adapter.hit_test(ctx),
+            Self::Histogram { adapter, .. } => adapter.hit_test(ctx),
         }
     }
 
     fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
         match self {
-            Self::Candlestick { series_id, adapter } => {
+            Self::Candlestick {
+                series_id, adapter, ..
+            } => {
                 let legacy = ctx.hit_test_context();
                 adapter
                     .hit_test_at(
@@ -1897,18 +1906,19 @@ impl HitTestable for SceneHitTestObject {
                     )
                     .map(|hit| Self::with_series_identity(hit, *series_id))
             }
-            Self::Histogram(adapter) => adapter.hit_test_in_pane(ctx),
+            Self::Histogram { adapter, .. } => adapter.hit_test_in_pane(ctx),
         }
     }
 }
 
 /// Pane-scoped hit-test candidates composed from a renderer-neutral [`RenderLayer`].
 ///
-/// Candlestick and histogram series are merged by their shared series z-order before their
-/// rendered bars are expanded into hit-test candidates. Nearest-hit and all-hits queries use
-/// the owning pane's geometry and cursor-to-data mapping.
+/// Candlestick and histogram series are merged by their shared series z-order, then marker
+/// candidates are composed into the same arbitration path. Nearest-hit selection uses geometry
+/// distance first and renderer paint order for ties, with pane-local clipping and data mapping.
 pub struct SceneHitTestCandidates {
     objects: Vec<PaneHitTestObject<SceneHitTestObject>>,
+    markers: SceneSeriesMarkerHitTestCandidates,
 }
 
 impl SceneHitTestCandidates {
@@ -1948,7 +1958,11 @@ impl SceneHitTestCandidates {
                         }
                         objects.push(PaneHitTestObject::new(
                             layer.pane_id,
-                            SceneHitTestObject::Candlestick { series_id, adapter },
+                            SceneHitTestObject::Candlestick {
+                                series_id,
+                                series_z_order: layer.z_order,
+                                adapter,
+                            },
                         ));
                     }
                 }
@@ -1965,37 +1979,107 @@ impl SceneHitTestCandidates {
                         }
                         objects.push(PaneHitTestObject::new(
                             layer.pane_id,
-                            SceneHitTestObject::Histogram(adapter),
+                            SceneHitTestObject::Histogram {
+                                series_id,
+                                series_z_order: layer.z_order,
+                                adapter,
+                            },
                         ));
                     }
                 }
             }
         }
 
-        Some(Self { objects })
+        Some(Self {
+            objects,
+            markers: SceneSeriesMarkerHitTestCandidates::new(layer, tolerance)?,
+        })
     }
 
-    /// Returns the number of valid rendered primitives represented by these candidates.
+    /// Returns the number of valid rendered series and marker primitives represented.
     pub fn len(&self) -> usize {
-        self.objects.len()
+        self.objects.len() + self.markers.len()
     }
 
-    /// Returns whether no valid rendered primitives were found.
+    /// Returns whether no valid rendered series or marker primitives were found.
     pub fn is_empty(&self) -> bool {
-        self.objects.is_empty()
+        self.objects.is_empty() && self.markers.is_empty()
     }
 
-    /// Returns the nearest hit in the selected pane, preferring the front-most series on ties.
+    /// Returns the nearest scene hit, applying marker paint-layer precedence on ties.
     pub fn hit_test(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
-        hit_test_objects_in_pane(&self.objects, ctx).map(|result| result.hit)
+        let series_hit = hit_test_objects_in_pane(&self.objects, ctx).map(|result| result.hit);
+        let marker_hit = self.markers.hit_test(ctx);
+        match (series_hit, marker_hit) {
+            (None, None) => None,
+            (Some(hit), None) => Some(hit),
+            (None, Some(result)) => Some(result.hit),
+            (Some(series), Some(marker)) => {
+                let marker_order = self.marker_paint_order(marker.object_index);
+                let series_order = self.series_paint_order(&series);
+                if marker.hit.distance < series.distance
+                    || (marker.hit.distance == series.distance && marker_order > series_order)
+                {
+                    Some(marker.hit)
+                } else {
+                    Some(series)
+                }
+            }
+        }
     }
 
-    /// Returns every hit in the selected pane, ordered front-to-back by series z-order.
+    /// Returns all scene hits, nearest first and paint order first on ties.
     pub fn hit_test_all(&self, ctx: &PaneHitTestContext<'_>) -> Vec<HitResult> {
-        hit_test_all_in_pane(&self.objects, ctx)
+        let mut hits = hit_test_all_in_pane(&self.objects, ctx)
             .into_iter()
-            .map(|(_, hit)| hit)
-            .collect()
+            .map(|(_, hit)| (self.series_paint_order(&hit), hit))
+            .collect::<Vec<_>>();
+        hits.extend(
+            self.markers
+                .hit_test_all(ctx)
+                .into_iter()
+                .map(|(index, hit)| (self.marker_paint_order(index), hit)),
+        );
+        hits.sort_by(|(left_order, left), (right_order, right)| {
+            left.distance
+                .total_cmp(&right.distance)
+                .then_with(|| right_order.cmp(left_order))
+        });
+        hits.into_iter().map(|(_, hit)| hit).collect()
+    }
+
+    fn series_paint_order(&self, hit: &HitResult) -> (u8, usize, u8) {
+        let HitKind::Series { series_id } = hit.kind else {
+            return (1, 0, 0);
+        };
+        let z_order = self
+            .objects
+            .iter()
+            .find_map(|object| match object.object() {
+                SceneHitTestObject::Candlestick {
+                    series_id: candidate_id,
+                    series_z_order,
+                    ..
+                }
+                | SceneHitTestObject::Histogram {
+                    series_id: candidate_id,
+                    series_z_order,
+                    ..
+                } if *candidate_id == series_id => Some(*series_z_order),
+                _ => None,
+            })
+            .unwrap_or(0);
+        (1, z_order, 0)
+    }
+
+    fn marker_paint_order(&self, index: usize) -> (u8, usize, u8) {
+        let marker = self.markers.objects[index].object().marker();
+        let layer = match marker.z_order {
+            SeriesMarkerZOrder::Normal => 1,
+            SeriesMarkerZOrder::AboveSeries => 2,
+            SeriesMarkerZOrder::Top => 3,
+        };
+        (layer, marker.series_z_order, 1)
     }
 }
 
@@ -5100,6 +5184,109 @@ mod series_marker_hit_tests {
         assert!(
             matches!(nearest.hit.kind, HitKind::SeriesMarker { marker_id: Some(ref id), .. } if id == "top")
         );
+    }
+
+    #[test]
+    fn combined_scene_selection_routes_marker_hits_and_preserves_identity() {
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let x = layout.plot.left + 100.0;
+        let y = layout.plot.top + 100.0;
+        let mut rendered = marker(SeriesMarkerShape::Circle);
+        rendered.x = x as f32;
+        rendered.glyph_y = y as f32;
+        rendered.collection_index = 12;
+        rendered.logical_index = 44;
+        rendered.marker_id = Some("combined-marker".to_owned());
+        rendered.z_order = SeriesMarkerZOrder::Top;
+        let layer = RenderLayer {
+            series_markers: vec![rendered],
+            ..RenderLayer::default()
+        };
+
+        let candidates = SceneHitTestCandidates::new(&layer, 0.0).unwrap();
+        let context = pane_context(&viewport, &layout, x, y);
+        assert_eq!(candidates.len(), 1);
+        assert!(!candidates.is_empty());
+        let hit = candidates.hit_test(&context).unwrap();
+        assert!(matches!(
+            hit.kind,
+            HitKind::SeriesMarker {
+                marker_id: Some(ref id),
+                collection_index: 12,
+                logical_index: 44,
+                ..
+            } if id == "combined-marker"
+        ));
+        assert_eq!(candidates.hit_test_all(&context).len(), 1);
+    }
+
+    #[test]
+    fn combined_scene_selection_arbitrates_marker_layers_against_series_hits() {
+        let layout = ChartLayout::compute(640.0, 480.0);
+        let viewport = viewport();
+        let x = layout.plot.left + 100.0;
+        let y = layout.plot.top + 100.0;
+        let candle = CandleRender {
+            index: 0,
+            open_y: y as f32 - 5.0,
+            high_y: y as f32 - 8.0,
+            low_y: y as f32 + 8.0,
+            close_y: y as f32 + 5.0,
+            center_x: x as f32,
+            body_width: 8.0,
+            wick_width: 2.0,
+            color: crate::rendering::RenderColor::GREEN,
+            volume: 100.0,
+        };
+
+        for (z_order, series_z_order, expected_marker) in [
+            (SeriesMarkerZOrder::Normal, 0, true),
+            (SeriesMarkerZOrder::Normal, 1, false),
+            (SeriesMarkerZOrder::AboveSeries, 1, true),
+            (SeriesMarkerZOrder::Top, 1, true),
+        ] {
+            let mut rendered = marker(SeriesMarkerShape::Circle);
+            rendered.x = x as f32;
+            rendered.glyph_y = y as f32;
+            rendered.z_order = z_order;
+            rendered.series_z_order = 0;
+            let layer = RenderLayer {
+                series: vec![SeriesRenderLayer {
+                    series_id: SeriesId::new(7),
+                    pane_id: crate::pane::PaneId::PRIMARY,
+                    price_scale_id: None,
+                    z_order: series_z_order,
+                    candles: vec![candle],
+                }],
+                series_markers: vec![rendered],
+                ..RenderLayer::default()
+            };
+            let candidates = SceneHitTestCandidates::new(&layer, 0.0).unwrap();
+            let context = pane_context(&viewport, &layout, x, y);
+            let hit = candidates.hit_test(&context).unwrap();
+            assert_eq!(
+                matches!(hit.kind, HitKind::SeriesMarker { .. }),
+                expected_marker,
+                "unexpected arbitration for marker layer {z_order:?}"
+            );
+            let all = candidates.hit_test_all(&context);
+            assert_eq!(all.len(), 2);
+            assert_eq!(
+                matches!(all[0].kind, HitKind::SeriesMarker { .. }),
+                expected_marker
+            );
+        }
+    }
+
+    #[test]
+    fn combined_scene_selection_rejects_invalid_tolerance() {
+        let layer = RenderLayer::default();
+        assert!(SceneHitTestCandidates::new(&layer, f64::NAN).is_none());
+        assert!(SceneHitTestCandidates::new(&layer, -1.0).is_none());
+        let candidates = SceneHitTestCandidates::new(&layer, 0.0).unwrap();
+        assert!(candidates.is_empty());
+        assert_eq!(candidates.len(), 0);
     }
 
     #[test]
