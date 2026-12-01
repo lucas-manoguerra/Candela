@@ -38,7 +38,6 @@ mod series_rendering;
 mod tick_mark_formatter;
 #[cfg(test)]
 mod tick_mark_label_cache;
-#[cfg(test)]
 #[allow(dead_code)]
 mod tick_marks;
 pub mod time;

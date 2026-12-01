@@ -16,6 +16,8 @@ Parity work is tracked through GitHub issues labeled parity and the project road
 
 ## Known boundaries
 
-The initial extraction is not a complete charting product. Rendering adapters, multiple independent price axes, overlay scales, logarithmic scale lifecycle, crosshair behavior, and other upstream features must be tracked as implementation work.
+The current implementation has a native model, renderer-neutral scene and geometry contracts, multi-axis layout with independent render bundles for each visible axis, independent default and overlay viewport state, scale-specific interaction routing, and calendar-aware weighted time-axis tick selection. It does not yet provide complete overlay-scale series composition, adaptive logarithmic formula lifecycle, full time-scale label measurement and edge behavior, multiple panes, or the full crosshair and marker semantics of the reference library.
+
+The public library is intentionally renderer-neutral. A complete application renderer is a separate integration concern and is not implied by core model parity.
 
 See the [implementation status](implementation-status.md) for the current feature inventory and outstanding work.
