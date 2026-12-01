@@ -10,6 +10,7 @@ use crate::price_scale::{PriceScale, PriceScaleId, PriceScaleSide};
 use crate::price_scale_collection::{PriceScaleCollection, PriceScaleCollectionError};
 use crate::series::{CandlestickPoint, CandlestickSeries, SeriesId};
 use crate::series_collection::{ChartSeries, SeriesCollection, SeriesCollectionError};
+use crate::series_markers::{SeriesMarker, SeriesMarkers, SeriesMarkersOptions};
 use crate::vertical_viewport::VerticalViewport;
 use std::collections::HashMap;
 
@@ -107,6 +108,7 @@ impl PaneVerticalViewports {
 /// derive a consistent scene from one authoritative state.
 pub struct ChartModel {
     series: SeriesCollection,
+    series_markers: HashMap<SeriesId, SeriesMarkers>,
     panes: PaneCollection,
     price_scales: PriceScaleCollection,
     horizontal_viewport: HorizontalViewport,
@@ -129,6 +131,7 @@ impl Default for ChartModel {
 
         Self {
             series: SeriesCollection::default(),
+            series_markers: HashMap::new(),
             panes: PaneCollection::default(),
             price_scales: PriceScaleCollection::default(),
             horizontal_viewport,
@@ -341,6 +344,7 @@ impl ChartModel {
     /// Removes a series and its scale assignment, returning the removed series when present.
     pub fn remove_series(&mut self, id: SeriesId) -> Option<ChartSeries> {
         let removed = self.series.remove_series(id)?;
+        self.series_markers.remove(&id);
         self.price_scales.unassign_series(id);
         self.panes.unassign_series(id);
         self.default_scale_assignments
@@ -348,6 +352,62 @@ impl ChartModel {
         Some(removed)
     }
 
+    /// Replaces the marker list owned by the specified series.
+    ///
+    /// Marker state is independent from series observations. An empty list clears
+    /// the visible markers while retaining the marker collection and its options.
+    pub fn set_series_markers<I>(
+        &mut self,
+        series_id: SeriesId,
+        markers: I,
+    ) -> Result<(), ChartModelError>
+    where
+        I: IntoIterator<Item = SeriesMarker>,
+    {
+        if self.series.series(series_id).is_none() {
+            return Err(ChartModelError::UnknownSeriesId(series_id));
+        }
+        self.series_markers
+            .entry(series_id)
+            .or_default()
+            .set_markers(markers);
+        Ok(())
+    }
+
+    /// Returns the marker collection owned by the specified series, when present.
+    pub fn series_markers(&self, series_id: SeriesId) -> Option<&SeriesMarkers> {
+        self.series_markers.get(&series_id)
+    }
+
+    /// Replaces the shared options for a series marker collection.
+    ///
+    /// Calling this method creates an empty marker collection when the series has
+    /// no markers yet.
+    pub fn set_series_markers_options(
+        &mut self,
+        series_id: SeriesId,
+        options: SeriesMarkersOptions,
+    ) -> Result<(), ChartModelError> {
+        if self.series.series(series_id).is_none() {
+            return Err(ChartModelError::UnknownSeriesId(series_id));
+        }
+        self.series_markers
+            .entry(series_id)
+            .or_default()
+            .set_options(options);
+        Ok(())
+    }
+
+    /// Detaches the marker collection from a series and returns its previous state.
+    pub fn clear_series_markers(
+        &mut self,
+        series_id: SeriesId,
+    ) -> Result<Option<SeriesMarkers>, ChartModelError> {
+        if self.series.series(series_id).is_none() {
+            return Err(ChartModelError::UnknownSeriesId(series_id));
+        }
+        Ok(self.series_markers.remove(&series_id))
+    }
     /// Sets the price format owned by the specified series.
     pub fn set_series_price_format(
         &mut self,

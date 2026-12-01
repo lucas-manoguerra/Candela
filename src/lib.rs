@@ -35,6 +35,7 @@ mod rendering;
 pub mod scene;
 pub mod series;
 mod series_collection;
+pub mod series_markers;
 mod series_rendering;
 mod tick_mark_formatter;
 #[cfg(test)]
@@ -97,6 +98,12 @@ pub use scene::{
 
 /// Series variants and errors returned by the model's series registry.
 pub use series_collection::{ChartSeries, ChartSeriesRef, SeriesCollectionError};
+
+/// Series marker types, configuration, and marker collections.
+pub use series_markers::{
+    SeriesMarker, SeriesMarkerError, SeriesMarkerPosition, SeriesMarkerShape, SeriesMarkerZOrder,
+    SeriesMarkers, SeriesMarkersOptions,
+};
 
 /// Styling options used when converting series into renderer-neutral output.
 pub use series_rendering::SeriesRenderStyle;
