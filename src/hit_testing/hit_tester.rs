@@ -5,7 +5,7 @@ use super::{HitKind, HitResult, HitSeriesId};
 use super::{HitTestContext, PaneHitTestContext, PaneHitTestObject};
 use crate::coordinates::{DataPoint, ScreenPoint};
 use crate::layout::Rect;
-use crate::rendering::{CandleRender, HistogramBarRender};
+use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
 
 #[derive(Debug, Clone)]
 /// A hit-test result paired with the index of the matched object.
@@ -54,6 +54,26 @@ where
         .map(|(index, object)| (index, object.object()));
 
     select_best_hit(candidates, |object| object.hit_test_in_pane(ctx))
+}
+
+/// Returns the nearest matching volume-panel object among the supplied candidates.
+///
+/// Unlike [`hit_test_objects`], this helper scopes pointer containment to the dedicated volume
+/// panel rather than the price plot.
+pub fn hit_test_volume_objects<T>(
+    objects: &[T],
+    ctx: &HitTestContext<'_>,
+) -> Option<HitTesterResult>
+where
+    T: HitTestable,
+{
+    if !ctx.is_inside_volume_panel() {
+        return None;
+    }
+
+    select_best_hit(objects.iter().enumerate().rev(), |object| {
+        object.hit_test(ctx)
+    })
 }
 
 /// Returns every candidate whose hit region intersects the pointer tolerance.
@@ -413,6 +433,113 @@ impl HitTestable for HistogramRenderHitTest {
             ctx.cursor_to_data()?,
             ctx.plot_rect(),
         )
+    }
+}
+
+/// Hit-test adapter whose rectangle matches one rendered paired volume bar.
+///
+/// Pass the candle at the same slice position used by `build_geometry`; its body width is used
+/// only when its logical index matches the volume bar. Otherwise the renderer's 1-pixel fallback
+/// width is used.
+#[derive(Debug, Clone, Copy)]
+pub struct VolumeRenderHitTest {
+    render: VolumeBarRender,
+    series_id: HitSeriesId,
+    width: f32,
+    max_volume: f64,
+    tolerance: f64,
+}
+
+impl VolumeRenderHitTest {
+    /// Creates a volume hit-test adapter using the renderer's paired-candle width rule.
+    pub fn new(
+        render: VolumeBarRender,
+        series_id: HitSeriesId,
+        candle_at_position: Option<CandleRender>,
+        max_volume: f64,
+        tolerance: f64,
+    ) -> Option<Self> {
+        if !max_volume.is_finite() || max_volume <= 0.0 || !tolerance.is_finite() || tolerance < 0.0
+        {
+            return None;
+        }
+        let width = candle_at_position
+            .filter(|candle| candle.index == render.index)
+            .map(|candle| candle.body_width)
+            .unwrap_or(1.0);
+        Some(Self {
+            render,
+            series_id,
+            width,
+            max_volume,
+            tolerance,
+        })
+    }
+
+    /// Returns the rendered volume bar geometry used by this adapter.
+    pub fn render(&self) -> VolumeBarRender {
+        self.render
+    }
+
+    /// Returns the identity of the histogram series that owns the volume bar.
+    pub fn series_id(&self) -> HitSeriesId {
+        self.series_id
+    }
+
+    /// Returns the resolved width used by the renderer.
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// Returns the maximum volume used to map panel coordinates to values.
+    pub fn max_volume(&self) -> f64 {
+        self.max_volume
+    }
+
+    /// Returns the pointer tolerance in screen pixels.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    fn bar_rect(&self) -> Option<HitRect> {
+        if !self.render.height.is_finite()
+            || self.render.height <= 0.0
+            || !self.render.base_y.is_finite()
+        {
+            return None;
+        }
+        let half_width = self.width.abs() * 0.5;
+        HitRect::new(
+            f64::from(self.render.center_x - half_width),
+            f64::from(self.render.base_y - self.render.height),
+            f64::from(self.render.center_x + half_width),
+            f64::from(self.render.base_y),
+        )
+    }
+}
+
+impl HitTestable for VolumeRenderHitTest {
+    fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        if !ctx.is_inside_volume_panel() {
+            return None;
+        }
+        let data_point = ctx.cursor_to_volume(self.max_volume)?;
+        let rect = self.bar_rect()?.intersection(ctx.layout.volume_panel)?;
+        let (distance, screen_point) = rect.distance_to(ctx.screen_x, ctx.screen_y);
+        if distance > self.tolerance {
+            return None;
+        }
+        Some(HitResult {
+            kind: HitKind::Series {
+                series_id: self.series_id,
+            },
+            screen_point,
+            data_point: DataPoint {
+                index: self.render.index as f64,
+                price: data_point.price,
+            },
+            distance,
+        })
     }
 }
 
@@ -996,6 +1123,218 @@ mod rendered_candle_tests {
 
         assert!((hit.data_point.price - 150.0).abs() < 1.0);
         assert_eq!(hit.data_point.index, 7.0);
+    }
+}
+
+#[cfg(test)]
+mod rendered_volume_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::scene::ChartViewportSnapshot;
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn volume() -> VolumeBarRender {
+        VolumeBarRender {
+            index: 12,
+            center_x: 500.0,
+            height: 20.0,
+            base_y: 1000.0,
+            color: crate::rendering::RenderColor::GREEN,
+        }
+    }
+
+    fn candle(index: usize, body_width: f32) -> CandleRender {
+        CandleRender {
+            index,
+            body_width,
+            center_x: 500.0,
+            open_y: 100.0,
+            high_y: 90.0,
+            low_y: 110.0,
+            close_y: 105.0,
+            wick_width: 1.0,
+            color: crate::rendering::RenderColor::GREEN,
+            volume: 100.0,
+        }
+    }
+
+    #[test]
+    fn volume_adapter_uses_matching_candle_width_and_preserves_series_and_index() {
+        let layout = ChartLayout::compute(1_920.0, 1_080.0);
+        let viewport =
+            ChartViewportSnapshot::new(HorizontalViewport::new(), VerticalViewport::new());
+        let x = 500.0;
+        let y = layout.volume_panel.top + layout.volume_panel.height() / 2.0;
+        let ctx = HitTestContext::new(&viewport, &layout, x, y, 100);
+        let bar = VolumeBarRender {
+            base_y: layout.volume_panel.bottom as f32,
+            height: (layout.volume_panel.height() / 2.0) as f32,
+            ..volume()
+        };
+        let adapter =
+            VolumeRenderHitTest::new(bar, HitSeriesId(41), Some(candle(12, 8.0)), 100.0, 1.0)
+                .unwrap();
+        assert_eq!(adapter.width(), 8.0);
+        let hit = adapter.hit_test(&ctx).unwrap();
+        assert_eq!(
+            hit.kind,
+            HitKind::Series {
+                series_id: HitSeriesId(41)
+            }
+        );
+        assert_eq!(hit.data_point.index, 12.0);
+        assert!((hit.data_point.price - 50.0).abs() < 0.001);
+        assert_eq!(hit.screen_point, ScreenPoint { x: 500.0, y });
+    }
+
+    #[test]
+    fn volume_hit_rectangle_matches_renderer_vertices_for_matched_and_fallback_widths() {
+        use crate::rendering::build_geometry;
+
+        let bar = volume();
+        let matching_candle = candle(bar.index, 7.5);
+        let matching =
+            VolumeRenderHitTest::new(bar, HitSeriesId(41), Some(matching_candle), 100.0, 1.0)
+                .unwrap();
+        let rendered = build_geometry(&[matching_candle], &[bar]);
+        let rect = matching.bar_rect().unwrap();
+        assert_eq!(rendered.vertices.len(), 18);
+        assert_eq!(rect.left, f64::from(rendered.vertices[12].position[0]));
+        assert_eq!(rect.top, f64::from(rendered.vertices[12].position[1]));
+        assert_eq!(rect.right, f64::from(rendered.vertices[14].position[0]));
+        assert_eq!(rect.bottom, f64::from(rendered.vertices[14].position[1]));
+
+        let fallback = VolumeRenderHitTest::new(bar, HitSeriesId(41), None, 100.0, 1.0).unwrap();
+        let rendered = build_geometry(&[], &[bar]);
+        let rect = fallback.bar_rect().unwrap();
+        assert_eq!(rendered.vertices.len(), 6);
+        assert_eq!(rect.left, f64::from(rendered.vertices[0].position[0]));
+        assert_eq!(rect.right, f64::from(rendered.vertices[2].position[0]));
+    }
+
+    #[test]
+    fn volume_adapter_uses_renderer_fallback_for_missing_or_mismatched_candles() {
+        let missing =
+            VolumeRenderHitTest::new(volume(), HitSeriesId(41), None, 100.0, 0.0).unwrap();
+        let mismatched = VolumeRenderHitTest::new(
+            volume(),
+            HitSeriesId(41),
+            Some(candle(11, 12.0)),
+            100.0,
+            0.0,
+        )
+        .unwrap();
+        assert_eq!(missing.width(), 1.0);
+        assert_eq!(mismatched.width(), 1.0);
+    }
+
+    #[test]
+    fn volume_adapter_rejects_invalid_scales_tolerances_and_render_geometry() {
+        assert!(VolumeRenderHitTest::new(volume(), HitSeriesId(41), None, 0.0, 1.0).is_none());
+        assert!(
+            VolumeRenderHitTest::new(volume(), HitSeriesId(41), None, f64::INFINITY, 1.0).is_none()
+        );
+        assert!(
+            VolumeRenderHitTest::new(volume(), HitSeriesId(41), None, 100.0, f64::NAN).is_none()
+        );
+        assert!(VolumeRenderHitTest::new(volume(), HitSeriesId(41), None, 100.0, -1.0).is_none());
+        let layout = ChartLayout::compute(1_920.0, 1_080.0);
+        let viewport =
+            ChartViewportSnapshot::new(HorizontalViewport::new(), VerticalViewport::new());
+        let y = layout.volume_panel.top + layout.volume_panel.height() / 2.0;
+        let ctx = HitTestContext::new(&viewport, &layout, 500.0, y, 100);
+        for invalid in [
+            VolumeBarRender {
+                height: 0.0,
+                ..volume()
+            },
+            VolumeBarRender {
+                height: f32::NAN,
+                ..volume()
+            },
+            VolumeBarRender {
+                base_y: f32::INFINITY,
+                ..volume()
+            },
+            VolumeBarRender {
+                center_x: f32::NAN,
+                ..volume()
+            },
+        ] {
+            assert!(
+                VolumeRenderHitTest::new(invalid, HitSeriesId(41), None, 100.0, 2.0)
+                    .unwrap()
+                    .hit_test(&ctx)
+                    .is_none()
+            );
+        }
+        assert!(
+            VolumeRenderHitTest::new(
+                volume(),
+                HitSeriesId(41),
+                Some(candle(12, f32::NAN)),
+                100.0,
+                2.0
+            )
+            .unwrap()
+            .hit_test(&ctx)
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn volume_hits_are_clipped_to_the_volume_panel_and_tolerance() {
+        let layout = ChartLayout::compute(1_920.0, 1_080.0);
+        let viewport =
+            ChartViewportSnapshot::new(HorizontalViewport::new(), VerticalViewport::new());
+        let x = layout.plot.left + 0.2;
+        let y = layout.volume_panel.top + 0.2;
+        let ctx = HitTestContext::new(&viewport, &layout, x, y, 100);
+        let outside = VolumeBarRender {
+            center_x: (layout.volume_panel.left - 5.0) as f32,
+            base_y: y as f32 + 5.0,
+            height: 10.0,
+            ..volume()
+        };
+        assert!(
+            VolumeRenderHitTest::new(outside, HitSeriesId(41), None, 100.0, 1.0)
+                .unwrap()
+                .hit_test(&ctx)
+                .is_none()
+        );
+        let far = HitTestContext::new(&viewport, &layout, layout.volume_panel.right - 20.0, y, 100);
+        assert!(
+            VolumeRenderHitTest::new(volume(), HitSeriesId(41), None, 100.0, 1.0)
+                .unwrap()
+                .hit_test(&far)
+                .is_none()
+        );
+        let plot = HitTestContext::new(&viewport, &layout, 500.0, layout.plot.bottom - 1.0, 100);
+        assert!(
+            VolumeRenderHitTest::new(volume(), HitSeriesId(41), None, 100.0, 1.0)
+                .unwrap()
+                .hit_test(&plot)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn volume_object_selection_uses_volume_panel_bounds() {
+        let layout = ChartLayout::compute(1_920.0, 1_080.0);
+        let viewport =
+            ChartViewportSnapshot::new(HorizontalViewport::new(), VerticalViewport::new());
+        let y = layout.volume_panel.top + layout.volume_panel.height() / 2.0;
+        let ctx = HitTestContext::new(&viewport, &layout, 500.0, y, 100);
+        let bar = VolumeBarRender {
+            base_y: layout.volume_panel.bottom as f32,
+            height: (layout.volume_panel.height() / 2.0) as f32,
+            ..volume()
+        };
+        let objects = [VolumeRenderHitTest::new(bar, HitSeriesId(41), None, 100.0, 1.0).unwrap()];
+        let hit = hit_test_volume_objects(&objects, &ctx).unwrap();
+        assert_eq!(hit.object_index, 0);
+        assert!(hit_test_objects(&objects, &ctx).is_none());
     }
 }
 
