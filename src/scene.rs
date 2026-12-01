@@ -1142,9 +1142,18 @@ struct MarkerStackOffsets {
 fn ceil_odd(value: f64) -> f64 {
     let rounded = value.ceil();
     if rounded.rem_euclid(2.0) == 0.0 {
-        rounded + 1.0
+        rounded - 1.0
     } else {
         rounded
+    }
+}
+
+fn ceil_even(value: f64) -> f64 {
+    let rounded = value.ceil();
+    if rounded.rem_euclid(2.0) == 0.0 {
+        rounded
+    } else {
+        rounded - 1.0
     }
 }
 
@@ -1153,12 +1162,7 @@ fn marker_shape_height(bar_spacing: f64) -> Option<f64> {
         return None;
     }
     let clamped = bar_spacing.clamp(12.0, 30.0);
-    let odd = ceil_odd(clamped);
-    let even = if odd.rem_euclid(2.0) == 0.0 {
-        odd
-    } else {
-        odd + 1.0
-    };
+    let even = ceil_even(ceil_odd(clamped));
     even.is_finite().then_some(even)
 }
 
@@ -3192,12 +3196,12 @@ mod model_scene_tests {
 
     #[test]
     fn marker_glyph_dimensions_match_v5_3_bar_spacing_shape_rules_and_size_bounds() {
-        assert_eq!(marker_shape_height(0.5), Some(14.0));
-        assert_eq!(marker_shape_height(12.0), Some(14.0));
-        assert_eq!(marker_shape_height(13.5), Some(16.0));
-        assert_eq!(marker_shape_height(20.0), Some(22.0));
-        assert_eq!(marker_shape_height(30.0), Some(32.0));
-        assert_eq!(marker_shape_height(50.0), Some(32.0));
+        assert_eq!(marker_shape_height(0.5), Some(10.0));
+        assert_eq!(marker_shape_height(12.0), Some(10.0));
+        assert_eq!(marker_shape_height(13.5), Some(12.0));
+        assert_eq!(marker_shape_height(20.0), Some(18.0));
+        assert_eq!(marker_shape_height(30.0), Some(28.0));
+        assert_eq!(marker_shape_height(50.0), Some(28.0));
         assert_eq!(marker_shape_height(f64::NAN), None);
         assert_eq!(marker_shape_margin(0.5), Some(3.0));
         assert_eq!(marker_shape_margin(20.0), Some(3.0));
@@ -3206,19 +3210,35 @@ mod model_scene_tests {
 
         assert_eq!(
             marker_glyph_size(SeriesMarkerShape::Circle, 22.0),
-            Some(19.0)
-        );
-        assert_eq!(
-            marker_glyph_size(SeriesMarkerShape::Square, 22.0),
             Some(17.0)
         );
         assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::Square, 22.0),
+            Some(15.0)
+        );
+        assert_eq!(
             marker_glyph_size(SeriesMarkerShape::ArrowUp, 22.0),
-            Some(23.0)
+            Some(21.0)
         );
         assert_eq!(
             marker_glyph_size(SeriesMarkerShape::ArrowDown, 22.0),
-            Some(23.0)
+            Some(21.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::Circle, 18.0),
+            Some(15.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::Square, 18.0),
+            Some(13.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::ArrowUp, 18.0),
+            Some(17.0)
+        );
+        assert_eq!(
+            marker_glyph_size(SeriesMarkerShape::ArrowDown, 18.0),
+            Some(17.0)
         );
         assert_eq!(marker_glyph_size(SeriesMarkerShape::Circle, 0.0), Some(0.0));
     }
@@ -3487,11 +3507,11 @@ mod model_scene_tests {
                 Some(format!("marker {}", render.collection_index).as_str())
             );
             assert_eq!(render.size, 1.25);
-            assert_eq!(render.glyph_size, 27.5);
+            assert_eq!(render.glyph_size, 22.5);
             assert_eq!(render.shape_margin, 3.0);
             assert_eq!(
                 render.arrow_base_width,
-                matches!(render.shape, Shape::ArrowUp | Shape::ArrowDown).then_some(15.0)
+                matches!(render.shape, Shape::ArrowUp | Shape::ArrowDown).then_some(11.0)
             );
             assert_eq!(render.color, RenderColor::GREEN);
             assert!(render.x.is_finite() && render.y.is_finite());
@@ -3512,10 +3532,10 @@ mod model_scene_tests {
                 .iter()
                 .map(|marker| marker.shape_size)
                 .collect::<Vec<_>>(),
-            vec![23.0, 21.0, 29.0, 29.0, 23.0, 21.0, 19.0, 19.0, 0.0, 19.0]
+            vec![17.0, 15.0, 23.0, 23.0, 17.0, 15.0, 15.0, 15.0, 0.0, 15.0]
         );
-        assert_eq!(measured_normal[0].glyph_size, 27.5);
-        assert_eq!(measured_normal[6].glyph_size, 22.0);
+        assert_eq!(measured_normal[0].glyph_size, 22.5);
+        assert_eq!(measured_normal[6].glyph_size, 18.0);
         assert_eq!(measured_normal[8].glyph_size, 0.0);
         assert_eq!(measured_normal[8].shape_size, 0.0);
         assert_eq!(measured_normal[8].arrow_base_width, None);
@@ -3525,42 +3545,46 @@ mod model_scene_tests {
                 .all(|marker| marker.shape_margin == 3.0)
         );
         let above = measured_normal[0];
-        assert!((above.glyph_y - (above.y - 16.75)).abs() < 0.001);
+        assert!((above.glyph_y - (above.y - 14.25)).abs() < 0.001);
         let below = measured_normal[1];
-        assert!((below.glyph_y - (below.y + 16.75)).abs() < 0.001);
+        assert!((below.glyph_y - (below.y + 14.25)).abs() < 0.001);
         assert_eq!(measured_normal[2].glyph_y, measured_normal[2].y);
-        assert!((measured_normal[3].glyph_y - (measured_normal[3].y - 13.75)).abs() < 0.001);
-        assert!((measured_normal[4].glyph_y - (measured_normal[4].y + 13.75)).abs() < 0.001);
+        assert!((measured_normal[3].glyph_y - (measured_normal[3].y - 11.25)).abs() < 0.001);
+        assert!((measured_normal[4].glyph_y - (measured_normal[4].y + 11.25)).abs() < 0.001);
         assert_eq!(measured_normal[5].glyph_y, measured_normal[5].y);
         let stacked_above = measured_normal
             .iter()
             .find(|marker| marker.marker_id.as_deref() == Some("stacked-above"))
             .unwrap();
-        assert!((stacked_above.glyph_y - (stacked_above.y - 56.5)).abs() < 0.001);
+        assert!((stacked_above.glyph_y - (stacked_above.y - 49.5)).abs() < 0.001);
         let stacked_below = measured_normal
             .iter()
             .find(|marker| marker.marker_id.as_deref() == Some("stacked-below"))
             .unwrap();
-        assert!((stacked_below.glyph_y - (stacked_below.y + 56.5)).abs() < 0.001);
+        assert!((stacked_below.glyph_y - (stacked_below.y + 49.5)).abs() < 0.001);
         let second_time = measured_normal
             .iter()
             .find(|marker| marker.marker_id.as_deref() == Some("second-time"))
             .unwrap();
-        assert!((second_time.glyph_y - (second_time.y - 14.0)).abs() < 0.001);
+        assert!((second_time.glyph_y - (second_time.y - 12.0)).abs() < 0.001);
         let label = above.text_layout.as_ref().unwrap();
         assert_eq!(label.content, "marker 0");
         assert_eq!(label.width, 64.0);
         assert_eq!(label.height, 10.0);
         assert!((label.x - (above.x - 32.0)).abs() < 0.001);
-        assert!((label.y - (above.glyph_y - 19.75)).abs() < 0.001);
+        let above_label_offset = f64::from(above.glyph_size) / 2.0 + 6.0;
+        assert!(
+            (f64::from(label.y) - (f64::from(above.glyph_y) - above_label_offset)).abs() < 0.001
+        );
         for marker in &measured_normal[1..6] {
             let label = marker.text_layout.as_ref().unwrap();
+            let half_size = f64::from(marker.glyph_size) / 2.0;
             let expected_y = if matches!(marker.position, SeriesMarkerPosition::AtPriceTop) {
-                marker.glyph_y - 19.75
+                f64::from(marker.glyph_y) - half_size - 6.0
             } else {
-                marker.glyph_y + 22.75
+                f64::from(marker.glyph_y) + half_size + f64::from(marker.shape_margin) + 6.0
             };
-            assert!((label.y - expected_y).abs() < 0.001);
+            assert!((f64::from(label.y) - expected_y).abs() < 0.001);
             assert!((label.x - (marker.x - 32.0)).abs() < 0.001);
         }
         let zero_size = measured_normal
