@@ -3,6 +3,7 @@
 use crate::autoscale::CandlestickAutoscaleMode;
 use crate::histogram::{HistogramPoint, HistogramSeries};
 use crate::horizontal_viewport::HorizontalViewport;
+use crate::pane::{Pane, PaneCollection, PaneCollectionError, PaneId};
 use crate::price_format::PriceFormat;
 use crate::price_scale::{PriceScale, PriceScaleId, PriceScaleSide};
 use crate::price_scale_collection::{PriceScaleCollection, PriceScaleCollectionError};
@@ -22,6 +23,8 @@ pub enum ChartModelError {
     PriceScale(PriceScaleCollectionError),
     /// The requested side is not valid for a default price scale.
     InvalidDefaultPriceScaleSide(PriceScaleSide),
+    /// A pane registry operation failed.
+    Pane(PaneCollectionError),
 }
 
 impl From<SeriesCollectionError> for ChartModelError {
@@ -36,6 +39,12 @@ impl From<PriceScaleCollectionError> for ChartModelError {
     }
 }
 
+impl From<PaneCollectionError> for ChartModelError {
+    fn from(error: PaneCollectionError) -> Self {
+        Self::Pane(error)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 /// Owns chart series, price scales, viewports, and chart-wide navigation state.
 ///
@@ -43,6 +52,7 @@ impl From<PriceScaleCollectionError> for ChartModelError {
 /// derive a consistent scene from one authoritative state.
 pub struct ChartModel {
     series: SeriesCollection,
+    panes: PaneCollection,
     price_scales: PriceScaleCollection,
     horizontal_viewport: HorizontalViewport,
     vertical_viewport: VerticalViewport,
@@ -63,6 +73,7 @@ impl Default for ChartModel {
 
         Self {
             series: SeriesCollection::default(),
+            panes: PaneCollection::default(),
             price_scales: PriceScaleCollection::default(),
             horizontal_viewport,
             vertical_viewport: VerticalViewport::default(),
@@ -79,6 +90,49 @@ impl ChartModel {
     /// Creates an empty chart model with default horizontal and right-side vertical viewports.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the model-owned pane registry.
+    pub fn panes(&self) -> &PaneCollection {
+        &self.panes
+    }
+
+    /// Registers a new pane with a relative layout height weight.
+    pub fn add_pane(&mut self, id: PaneId, height_weight: f64) -> Result<(), ChartModelError> {
+        self.panes.add_pane(id, height_weight)?;
+        Ok(())
+    }
+
+    /// Updates the relative height weight of a registered pane.
+    pub fn set_pane_height_weight(
+        &mut self,
+        id: PaneId,
+        height_weight: f64,
+    ) -> Result<(), ChartModelError> {
+        self.panes.set_height_weight(id, height_weight)?;
+        Ok(())
+    }
+
+    /// Removes an empty non-primary pane.
+    pub fn remove_pane(&mut self, id: PaneId) -> Result<Option<Pane>, ChartModelError> {
+        Ok(self.panes.remove_pane(id)?)
+    }
+
+    /// Returns the pane assigned to a series, defaulting to the primary pane.
+    pub fn pane_for_series(&self, series_id: SeriesId) -> PaneId {
+        self.panes.pane_for_series(series_id)
+    }
+
+    /// Assigns a registered series to a pane and returns its previous pane.
+    pub fn assign_series_to_pane(
+        &mut self,
+        series_id: SeriesId,
+        pane_id: PaneId,
+    ) -> Result<PaneId, ChartModelError> {
+        if self.series.series(series_id).is_none() {
+            return Err(ChartModelError::UnknownSeriesId(series_id));
+        }
+        Ok(self.panes.assign_series(series_id, pane_id)?)
     }
 
     /// Adds a candlestick series. Series identifiers must be unique across all series kinds.
@@ -158,6 +212,7 @@ impl ChartModel {
     pub fn remove_series(&mut self, id: SeriesId) -> Option<ChartSeries> {
         let removed = self.series.remove_series(id)?;
         self.price_scales.unassign_series(id);
+        self.panes.unassign_series(id);
         self.default_scale_assignments
             .retain(|(series_id, _)| *series_id != id);
         Some(removed)
@@ -707,6 +762,61 @@ mod tests {
     use crate::price_format::PriceFormatKind;
     use crate::price_scale::PriceScale;
     use crate::series::CandlestickSeries;
+
+    #[test]
+    fn chart_model_owns_pane_assignments_for_all_series_kinds_and_cleans_them_on_removal() {
+        let candle_id = SeriesId::new(9_101);
+        let histogram_id = SeriesId::new(9_102);
+        let pane_id = PaneId::new(9_103);
+        let mut model = ChartModel::new();
+        model.add_series(CandlestickSeries::new(candle_id)).unwrap();
+        model
+            .add_histogram_series(HistogramSeries::new(histogram_id))
+            .unwrap();
+        model.add_pane(pane_id, 2.0).unwrap();
+
+        assert_eq!(model.pane_for_series(candle_id), PaneId::PRIMARY);
+        assert_eq!(
+            model.assign_series_to_pane(candle_id, pane_id),
+            Ok(PaneId::PRIMARY)
+        );
+        assert_eq!(
+            model.assign_series_to_pane(histogram_id, pane_id),
+            Ok(PaneId::PRIMARY)
+        );
+        assert_eq!(model.pane_for_series(candle_id), pane_id);
+        assert_eq!(model.pane_for_series(histogram_id), pane_id);
+        assert_eq!(
+            model.remove_pane(pane_id),
+            Err(ChartModelError::Pane(
+                PaneCollectionError::PaneHasAssignedSeries(pane_id)
+            ))
+        );
+
+        assert!(model.remove_series(candle_id).is_some());
+        assert!(model.remove_series(histogram_id).is_some());
+        assert_eq!(model.remove_pane(pane_id).unwrap().unwrap().id(), pane_id);
+        assert_eq!(model.panes().len(), 1);
+    }
+
+    #[test]
+    fn chart_model_rejects_unknown_series_and_unknown_panes_for_assignment() {
+        let mut model = ChartModel::new();
+        let series_id = SeriesId::new(9_201);
+        let pane_id = PaneId::new(9_202);
+        model.add_series(CandlestickSeries::new(series_id)).unwrap();
+        assert_eq!(
+            model.assign_series_to_pane(series_id, pane_id),
+            Err(ChartModelError::Pane(PaneCollectionError::UnknownPaneId(
+                pane_id
+            ))),
+        );
+        assert_eq!(
+            model.assign_series_to_pane(SeriesId::new(99_999), PaneId::PRIMARY),
+            Err(ChartModelError::UnknownSeriesId(SeriesId::new(99_999))),
+        );
+        assert_eq!(model.pane_for_series(series_id), PaneId::PRIMARY);
+    }
 
     #[test]
     fn interaction_facing_model_api_exposes_native_viewport_operations() {
