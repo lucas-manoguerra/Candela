@@ -29,7 +29,7 @@ The remote command becomes available after this project is merged into the defau
 - An idiomatic Iced application with state/update/view and a keyed market-data subscription.
 - Symbol and timeframe selectors in a top toolbar.
 - Candlestick and volume geometry from `candela-chart`, drawn through Iced Canvas.
-- A right-hand empty panel with a 64 px minimum width.
+- A resizable empty right-hand panel, initially 64 px wide with a 40 px minimum.
 - 500 historical candles from Binance REST followed by live kline updates over WebSocket.
 - Subscription cancellation and reconnect handling when the selected market changes. Recent history is merged after reconnects to fill gaps and de-duplicate timestamps.
 

@@ -1,9 +1,17 @@
-use std::pin::Pin;
+use std::{
+    cell::{Cell, RefCell},
+    pin::Pin,
+};
 
 use candela_chart::{
     ChartModel, ChartScene, ChartSceneConfig, RenderColor,
     histogram::HistogramSeries,
+    interaction::{
+        InteractionEvent, Modifiers, PointerButton, PointerDownEvent, PointerDragEvent,
+        PointerUpEvent, ScrollEvent, controller::InteractionController,
+    },
     layout::ChartLayout,
+    pane::PaneId,
     scene::RenderLayer,
     series::{CandlestickSeries, SeriesId},
 };
@@ -17,7 +25,7 @@ use iced::{
     alignment::Vertical,
     mouse,
     widget::text::Alignment as TextAlignment,
-    widget::{column, container, pick_list, row, text},
+    widget::{column, container, pane_grid, pick_list, row, text},
 };
 
 const SYMBOLS: [&str; 5] = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
@@ -29,9 +37,17 @@ enum Message {
     SymbolChanged(String),
     IntervalChanged(Interval),
     Market(MarketEvent),
+    PaneResized(pane_grid::ResizeEvent),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PaneContent {
+    Chart,
+    Sidebar,
 }
 
 struct TradingExample {
+    panes: pane_grid::State<PaneContent>,
     symbol: String,
     interval: Interval,
     candles: Vec<MarketCandle>,
@@ -40,7 +56,14 @@ struct TradingExample {
 
 impl TradingExample {
     fn new() -> Self {
+        let (mut panes, chart_pane) = pane_grid::State::new(PaneContent::Chart);
+        if let Some((_, split)) =
+            panes.split(pane_grid::Axis::Vertical, chart_pane, PaneContent::Sidebar)
+        {
+            panes.resize(split, 0.95);
+        }
         Self {
+            panes,
             symbol: "BTCUSDT".to_owned(),
             interval: Interval::OneMinute,
             candles: Vec::new(),
@@ -84,6 +107,7 @@ impl TradingExample {
             }
             Message::Market(MarketEvent::Status(status)) => self.status = status,
             Message::Market(MarketEvent::Error(error)) => self.status = error,
+            Message::PaneResized(event) => self.panes.resize(event.split, event.ratio),
         }
         iced::Task::none()
     }
@@ -108,26 +132,33 @@ impl TradingExample {
         .padding(10)
         .width(Length::Fill);
 
-        let chart = iced::widget::canvas(ChartCanvas {
-            candles: self.candles.clone(),
-            interval: self.interval,
-            status: self.status.clone(),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        let sidebar = container(text(""))
-            .width(Length::Fixed(64.0))
-            .height(Length::Fill)
-            .style(|_theme: &Theme| container::Style {
-                background: Some(Color::from_rgb(0.075, 0.098, 0.137).into()),
-                ..Default::default()
-            });
-
-        let content = row![chart, sidebar]
-            .spacing(0)
+        let content =
+            pane_grid::PaneGrid::new(&self.panes, |_pane, content, _maximized| match content {
+                PaneContent::Chart => pane_grid::Content::new(
+                    iced::widget::canvas(ChartCanvas {
+                        candles: self.candles.clone(),
+                        interval: self.interval,
+                        status: self.status.clone(),
+                        symbol: self.symbol.clone(),
+                    })
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                ),
+                PaneContent::Sidebar => pane_grid::Content::new(
+                    container(text(""))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_theme: &Theme| container::Style {
+                            background: Some(Color::from_rgb(0.075, 0.098, 0.137).into()),
+                            ..Default::default()
+                        }),
+                ),
+            })
             .width(Length::Fill)
-            .height(Length::Fill);
+            .height(Length::Fill)
+            .spacing(4)
+            .min_size(40)
+            .on_resize(8, Message::PaneResized);
 
         container(
             column![toolbar, content]
@@ -159,14 +190,110 @@ struct ChartCanvas {
     candles: Vec<MarketCandle>,
     interval: Interval,
     status: String,
+    symbol: String,
+}
+
+struct ChartCanvasState {
+    model: RefCell<ChartModel>,
+    interaction: RefCell<InteractionController>,
+    data_key: RefCell<Option<(String, Interval)>>,
+    needs_fit_content: Cell<bool>,
+}
+
+impl Default for ChartCanvasState {
+    fn default() -> Self {
+        let mut model = ChartModel::new();
+        model
+            .add_series(CandlestickSeries::new(CANDLE_SERIES))
+            .expect("add candle series");
+        model
+            .add_histogram_series(HistogramSeries::new(VOLUME_SERIES))
+            .expect("add volume series");
+        Self {
+            model: RefCell::new(model),
+            interaction: RefCell::new(InteractionController::new(1.0, 1.0)),
+            data_key: RefCell::new(None),
+            needs_fit_content: Cell::new(true),
+        }
+    }
 }
 
 impl Program<Message> for ChartCanvas {
-    type State = ();
+    type State = ChartCanvasState;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        let position = cursor.position_in(bounds)?;
+        let layout = ChartLayout::compute(bounds.width as f64, bounds.height as f64);
+        if !layout.is_valid() {
+            return None;
+        }
+        let mut model = state.model.borrow_mut();
+        let mut interaction = state.interaction.borrow_mut();
+        interaction.set_screen_size(bounds.width as f64, bounds.height as f64);
+        let modifiers = Modifiers::default();
+        let pointer_button = |button| match button {
+            mouse::Button::Left => Some(PointerButton::Primary),
+            mouse::Button::Right => Some(PointerButton::Secondary),
+            mouse::Button::Middle => Some(PointerButton::Middle),
+            _ => None,
+        };
+        let interaction_event = match event {
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+                let button = pointer_button(*button)?;
+                InteractionEvent::PointerDown(PointerDownEvent {
+                    button,
+                    x: position.x as f64,
+                    y: position.y as f64,
+                    modifiers,
+                })
+            }
+            canvas::Event::Mouse(mouse::Event::ButtonReleased(button)) => {
+                InteractionEvent::PointerUp(PointerUpEvent {
+                    button: pointer_button(*button)?,
+                })
+            }
+            canvas::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                InteractionEvent::PointerDrag(PointerDragEvent {
+                    x: position.x as f64,
+                    y: position.y as f64,
+                })
+            }
+            canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let (delta_x, delta_y) = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (*x as f64 * 40.0, *y as f64 * 40.0),
+                    mouse::ScrollDelta::Pixels { x, y } => (*x as f64, *y as f64),
+                };
+                InteractionEvent::Scroll(ScrollEvent {
+                    axis: None,
+                    delta_x,
+                    delta_y,
+                    x: position.x as f64,
+                    y: position.y as f64,
+                    modifiers,
+                })
+            }
+            _ => return None,
+        };
+        let _ = interaction.on_event_in_pane_with_geometry(
+            &mut model,
+            self.candles.len(),
+            &interaction_event,
+            PaneId::PRIMARY,
+            layout.plot.top,
+            layout.plot.height(),
+        );
+        Some(canvas::Action::request_redraw())
+    }
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
@@ -195,25 +322,39 @@ impl Program<Message> for ChartCanvas {
             });
             return vec![frame.into_geometry()];
         }
-
-        let Some((series, overlay, layout)) =
-            build_scene(&self.candles, self.interval, bounds.width, bounds.height)
-        else {
+        let mut model = state.model.borrow_mut();
+        let mut data_key = state.data_key.borrow_mut();
+        let mut needs_fit_content = state.needs_fit_content.get();
+        let key = (self.symbol.clone(), self.interval);
+        if data_key.as_ref() != Some(&key) {
+            model.reset_viewports();
+            needs_fit_content = true;
+            *data_key = Some(key);
+        }
+        let Some((series, overlay, layout)) = build_scene(
+            &mut model,
+            &self.candles,
+            self.interval,
+            bounds.width,
+            bounds.height,
+            &mut needs_fit_content,
+        ) else {
             return vec![frame.into_geometry()];
         };
+        state.needs_fit_content.set(needs_fit_content);
         paint_layer(&mut frame, &series, &overlay, &layout);
         vec![frame.into_geometry()]
     }
 }
 
 fn build_scene(
+    model: &mut ChartModel,
     candles: &[MarketCandle],
     interval: Interval,
     width: f32,
     height: f32,
+    needs_fit_content: &mut bool,
 ) -> Option<(RenderLayer, RenderLayer, ChartLayout)> {
-    let mut candle_series = CandlestickSeries::new(CANDLE_SERIES);
-    let mut volume_series = HistogramSeries::new(VOLUME_SERIES);
     let mut candle_points = Vec::with_capacity(candles.len());
     let mut volume_points = Vec::with_capacity(candles.len());
     let mut min_price = f64::INFINITY;
@@ -230,19 +371,17 @@ fn build_scene(
         return None;
     }
     let logical_count = candle_points.len();
-    candle_series.replace_all(candle_points).ok()?;
-    volume_series.replace_all(volume_points).ok()?;
-
-    let mut model = ChartModel::new();
-    model.add_series(candle_series).ok()?;
-    model.add_histogram_series(volume_series).ok()?;
+    model
+        .replace_paired_points(CANDLE_SERIES, candle_points, VOLUME_SERIES, volume_points)
+        .ok()?;
     let layout = ChartLayout::compute(width as f64, height as f64);
     if !layout.is_valid() {
         return None;
     }
-    model
-        .horizontal_viewport_mut()
-        .fit_content(logical_count, layout.plot_width());
+    if *needs_fit_content {
+        model.fit_content(logical_count, layout.plot_width());
+        *needs_fit_content = false;
+    }
     let padding = ((max_price - min_price).abs() * 0.04)
         .max(max_price.abs() * 0.0005)
         .max(0.000001);
@@ -250,7 +389,7 @@ fn build_scene(
         .vertical_viewport_mut()
         .update_auto_range(min_price - padding, max_price + padding);
     let scene = ChartScene::from_model(
-        &model,
+        model,
         CANDLE_SERIES,
         VOLUME_SERIES,
         ChartSceneConfig {
