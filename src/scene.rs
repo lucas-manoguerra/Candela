@@ -29,6 +29,7 @@ pub struct ChartViewportSnapshot {
     horizontal: HorizontalViewport,
     vertical: VerticalViewport,
     pane_vertical_viewports: Vec<(PaneId, VerticalViewport)>,
+    series_vertical_viewports: Vec<(SeriesId, VerticalViewport)>,
 }
 
 impl ChartViewportSnapshot {
@@ -38,6 +39,7 @@ impl ChartViewportSnapshot {
             horizontal,
             vertical,
             pane_vertical_viewports: Vec::new(),
+            series_vertical_viewports: Vec::new(),
         }
     }
 
@@ -61,6 +63,29 @@ impl ChartViewportSnapshot {
             .iter()
             .find(|(id, _)| *id == pane_id)
             .map_or(&self.vertical, |(_, viewport)| viewport)
+    }
+    /// Adds the assigned vertical viewport for each rendered series.
+    pub fn with_series_vertical_viewports<I>(mut self, viewports: I) -> Self
+    where
+        I: IntoIterator<Item = (SeriesId, VerticalViewport)>,
+    {
+        self.series_vertical_viewports = viewports.into_iter().collect();
+        self
+    }
+
+    /// Returns a series' assigned viewport, falling back to its pane's active viewport.
+    pub fn vertical_viewport_for_series(
+        &self,
+        series_id: SeriesId,
+        pane_id: PaneId,
+    ) -> &VerticalViewport {
+        self.series_vertical_viewports
+            .iter()
+            .find(|(id, _)| *id == series_id)
+            .map_or_else(
+                || self.vertical_viewport_for_pane(pane_id),
+                |(_, viewport)| viewport,
+            )
     }
 
     /// Returns the visible integer data-index range for the requested plot width.
@@ -1338,6 +1363,21 @@ impl<'a> ChartScene<'a> {
             })
             .collect::<Vec<_>>();
 
+        let series_vertical_viewports = series_contexts
+            .iter()
+            .map(|context| {
+                (
+                    context.series_id,
+                    *context.viewport.vertical_viewport_for_pane(PaneId::PRIMARY),
+                )
+            })
+            .chain(histogram_contexts.iter().map(|context| {
+                (
+                    context.series_id,
+                    *context.viewport.vertical_viewport_for_pane(PaneId::PRIMARY),
+                )
+            }))
+            .collect::<Vec<_>>();
         Ok(Self {
             candlestick_points,
             histogram_points,
@@ -1354,7 +1394,8 @@ impl<'a> ChartScene<'a> {
                 *model.horizontal_viewport(),
                 *model.vertical_viewport_for_series(candlestick_id),
             )
-            .with_pane_vertical_viewports(pane_vertical_viewports),
+            .with_pane_vertical_viewports(pane_vertical_viewports)
+            .with_series_vertical_viewports(series_vertical_viewports),
             price_range: model.vertical_viewport_for_series(candlestick_id).range(),
             center_price: model.vertical_viewport_for_series(candlestick_id).center(),
             price_tick_size: config.price_tick_size,
@@ -2943,6 +2984,15 @@ mod model_scene_tests {
             },
         )
         .unwrap();
+        assert_eq!(
+            scene
+                .viewport
+                .vertical_viewport_for_series(overlay_histogram_id, PaneId::PRIMARY)
+                .reference(),
+            model
+                .vertical_viewport_for_series(overlay_histogram_id)
+                .reference(),
+        );
         let layout = ChartLayout::compute_with_price_axis_counts(800.0, 500.0, 0, 2);
         let layer = scene.build_series_layer(&layout);
         assert_eq!(layer.histogram_series.len(), 1);
@@ -3098,6 +3148,13 @@ mod model_scene_tests {
             },
         )
         .unwrap();
+        assert_eq!(
+            scene
+                .viewport
+                .vertical_viewport_for_series(secondary_id, PaneId::PRIMARY)
+                .reference(),
+            model.vertical_viewport_for_series(secondary_id).reference(),
+        );
         let layout = ChartLayout::compute_with_price_axis_counts(800.0, 500.0, 0, 2);
         let layer = scene.build_series_layer(&layout);
 
