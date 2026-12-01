@@ -2,7 +2,6 @@
 
 use crate::price_scale::PriceScaleType;
 use crate::scene::ChartViewportSnapshot;
-use crate::series::CandlestickPoint;
 use crate::tick_marks::{TickMarkSelectionRequest, TickMarks};
 use crate::time_scale::TimeScale;
 use std::collections::HashSet;
@@ -251,30 +250,32 @@ pub fn price_axis_ticks(config: PriceAxisConfig) -> Vec<PriceAxisTick> {
 pub fn time_axis_ticks(
     config: TimeAxisConfig,
     viewport: &ChartViewportSnapshot,
-    points: &[CandlestickPoint],
+    timestamps: &[i64],
 ) -> Vec<TimeAxisTick> {
     let width = config.right - config.left;
-    if !width.is_finite() || width <= 0.0 || config.logical_count == 0 || points.is_empty() {
+    if !width.is_finite() || width <= 0.0 || timestamps.is_empty() {
         return Vec::new();
     }
 
-    let visible = viewport.visible_range(config.logical_count.checked_sub(1), width);
-    if visible.is_empty() || visible.first >= points.len() {
+    if config.logical_count != timestamps.len() {
         return Vec::new();
     }
-    let last_visible = visible.last.min(points.len() - 1);
+    let visible = viewport.visible_range(timestamps.len().checked_sub(1), width);
+    if visible.is_empty() || visible.first >= timestamps.len() {
+        return Vec::new();
+    }
+    let last_visible = visible.last.min(timestamps.len() - 1);
     if visible.first > last_visible {
         return Vec::new();
     }
 
-    let timestamps: Vec<i64> = points.iter().map(|point| point.timestamp_ms()).collect();
-    let weights = crate::time::fill_tick_mark_weights_milliseconds(&timestamps, 0);
+    let weights = crate::time::fill_tick_mark_weights_milliseconds(timestamps, 0);
     let mut marks = TickMarks::new();
-    marks.set_time_scale_points(&timestamps, &weights, 0);
+    marks.set_time_scale_points(timestamps, &weights, 0);
 
     let spacing = viewport.candle_spacing();
     let max_label_width = 96.0;
-    let data_indices: HashSet<usize> = (0..points.len()).collect();
+    let data_indices: HashSet<usize> = (0..timestamps.len()).collect();
     let selected = marks.build_visible(
         TickMarkSelectionRequest {
             spacing,
@@ -640,21 +641,16 @@ mod tests {
         );
     }
 
-    fn daily_points(start_ms: i64, count: usize) -> Vec<CandlestickPoint> {
+    fn daily_timestamps(start_ms: i64, count: usize) -> Vec<i64> {
         const DAY_MS: i64 = 86_400_000;
         (0..count)
-            .map(|index| {
-                let open = start_ms + index as i64 * DAY_MS;
-                let time = crate::time_point::TimePoint::new(open, open + DAY_MS, DAY_MS)
-                    .expect("valid daily time point");
-                CandlestickPoint::new(time, 100.0, 105.0, 95.0, 102.0).expect("valid OHLC point")
-            })
+            .map(|index| start_ms + index as i64 * DAY_MS)
             .collect()
     }
 
     #[test]
     fn time_axis_ticks_prioritize_calendar_boundaries_and_avoid_label_collisions() {
-        let points = daily_points(1_704_067_200_000, 120);
+        let timestamps = daily_timestamps(1_704_067_200_000, 120);
         let viewport = ChartViewportSnapshot::new(
             crate::horizontal_viewport::HorizontalViewport::new(),
             crate::vertical_viewport::VerticalViewport::new(),
@@ -663,10 +659,10 @@ mod tests {
             TimeAxisConfig {
                 left: 0.0,
                 right: 1_000.0,
-                logical_count: points.len(),
+                logical_count: timestamps.len(),
             },
             &viewport,
-            &points,
+            &timestamps,
         );
 
         assert!(!ticks.is_empty());
@@ -686,13 +682,8 @@ mod tests {
     #[test]
     fn time_axis_ticks_use_intraday_granularity_for_intraday_data() {
         const MINUTE_MS: i64 = 60_000;
-        let points: Vec<_> = (0..240)
-            .map(|index| {
-                let open = 1_704_067_200_000 + index * MINUTE_MS;
-                let time = crate::time_point::TimePoint::new(open, open + MINUTE_MS, MINUTE_MS)
-                    .expect("valid minute time point");
-                CandlestickPoint::new(time, 100.0, 101.0, 99.0, 100.5).expect("valid OHLC point")
-            })
+        let timestamps: Vec<i64> = (0..240)
+            .map(|index| 1_704_067_200_000 + index * MINUTE_MS)
             .collect();
         let viewport = ChartViewportSnapshot::new(
             crate::horizontal_viewport::HorizontalViewport::new(),
@@ -702,10 +693,10 @@ mod tests {
             TimeAxisConfig {
                 left: 0.0,
                 right: 1_000.0,
-                logical_count: points.len(),
+                logical_count: timestamps.len(),
             },
             &viewport,
-            &points,
+            &timestamps,
         );
 
         assert!(!ticks.is_empty());

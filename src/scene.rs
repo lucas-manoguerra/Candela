@@ -2,7 +2,7 @@
 
 use crate::axes::{
     PriceAxisConfig, TimeAxisConfig, VolumeAxisConfig, format_price_axis_label, price_axis_ticks,
-    time_axis_ticks, volume_axis_ticks,
+    volume_axis_ticks,
 };
 use crate::chart_model::ChartModel;
 use crate::coordinates::{ScreenPoint, VisibleRange, screen_to_chart_point};
@@ -433,6 +433,7 @@ mod tests {
         ChartScene {
             candlestick_points: candles,
             histogram_points: volumes,
+            time_scale_timestamps: None,
             price_format: PriceFormat::default(),
             price_formatter_source: SeriesId::new(0),
             price_axis_counts: (0, 1),
@@ -1015,6 +1016,7 @@ pub(crate) struct PriceAxisContext {
 pub struct ChartScene<'a> {
     candlestick_points: &'a [CandlestickPoint],
     histogram_points: &'a [HistogramPoint],
+    time_scale_timestamps: Option<&'a [i64]>,
     price_format: PriceFormat,
     price_formatter_source: SeriesId,
     price_axis_counts: (usize, usize),
@@ -1157,6 +1159,7 @@ impl<'a> ChartScene<'a> {
         Ok(Self {
             candlestick_points,
             histogram_points,
+            time_scale_timestamps: Some(model.series().time_scale().timestamps()),
             price_format,
             price_formatter_source,
             price_axis_counts: model.price_axis_counts(),
@@ -1198,6 +1201,7 @@ impl<'a> ChartScene<'a> {
         Self {
             candlestick_points: &[],
             histogram_points: &[],
+            time_scale_timestamps: None,
             price_format: PriceFormat::default(),
             price_formatter_source: SeriesId::new(0),
             price_axis_counts: (0, 1),
@@ -1258,15 +1262,11 @@ impl ChartScene<'_> {
             inverted: self.viewport.price_scale_inverted(),
             percentage_base: self.viewport.price_scale_percentage_base(),
         });
-        let time_ticks = time_axis_ticks(
-            TimeAxisConfig {
-                left: layout.plot.left,
-                right: layout.plot.right,
-                logical_count: self.candle_count,
-            },
-            &self.viewport,
-            self.candlestick_points,
-        );
+        let time_ticks = self.build_time_axis_ticks(TimeAxisConfig {
+            left: layout.plot.left,
+            right: layout.plot.right,
+            logical_count: self.candle_count,
+        });
         let volume_ticks = volume_axis_ticks(VolumeAxisConfig {
             top: layout.volume_panel.top,
             bottom: layout.volume_panel.bottom,
@@ -1645,6 +1645,21 @@ impl ChartScene<'_> {
         }
     }
 
+    fn build_time_axis_ticks(&self, config: TimeAxisConfig) -> Vec<crate::axes::TimeAxisTick> {
+        let fallback_timestamps;
+        let timestamps = if let Some(timestamps) = self.time_scale_timestamps {
+            timestamps
+        } else {
+            fallback_timestamps = self
+                .candlestick_points
+                .iter()
+                .map(|point| point.timestamp_ms())
+                .collect::<Vec<_>>();
+            &fallback_timestamps
+        };
+        crate::axes::time_axis_ticks(config, &self.viewport, timestamps)
+    }
+
     /// Builds overlay output using the supplied axis and localization configuration.
     pub fn build_configured_overlay_layer(
         &self,
@@ -1662,15 +1677,11 @@ impl ChartScene<'_> {
     ) -> RenderLayer {
         let localization = runtime.localization();
         let mut layer = self.build_overlay_layer_with_chart_localization(layout, localization);
-        let ticks = time_axis_ticks(
-            TimeAxisConfig {
-                left: layout.plot.left,
-                right: layout.plot.right,
-                logical_count: self.candle_count,
-            },
-            &self.viewport,
-            self.candlestick_points,
-        );
+        let ticks = self.build_time_axis_ticks(TimeAxisConfig {
+            left: layout.plot.left,
+            right: layout.plot.right,
+            logical_count: self.candle_count,
+        });
         for (label, tick) in layer.time_axis_labels.iter_mut().zip(ticks.iter()) {
             let mark_type = crate::tick_mark_formatter::tick_mark_type(
                 tick.weight,
@@ -1872,15 +1883,11 @@ impl ChartScene<'_> {
         localization: &crate::localization::ChartLocalization,
     ) -> RenderLayer {
         let mut layer = self.build_overlay_layer(layout);
-        let ticks = time_axis_ticks(
-            TimeAxisConfig {
-                left: layout.plot.left,
-                right: layout.plot.right,
-                logical_count: self.candle_count,
-            },
-            &self.viewport,
-            self.candlestick_points,
-        );
+        let ticks = self.build_time_axis_ticks(TimeAxisConfig {
+            left: layout.plot.left,
+            right: layout.plot.right,
+            logical_count: self.candle_count,
+        });
         for (label, tick) in layer.time_axis_labels.iter_mut().zip(ticks.iter()) {
             if let Some(formatted) = localization.format_axis_tick(tick.timestamp_ms, tick.weight) {
                 label.text = formatted;
@@ -2284,6 +2291,80 @@ mod model_scene_tests {
         assert_eq!(primary_axis.last_price, Some(11.0));
         assert_eq!(primary_axis.viewport.zoom_y(), scene.viewport.zoom_y());
         assert_eq!(scene.viewport.candle_spacing(), 14.0);
+    }
+
+    #[test]
+    fn time_axis_ticks_use_shared_timestamps_missing_from_the_primary_series() {
+        const DAY_MS: i64 = 86_400_000;
+        let candle_id = SeriesId::new(901);
+        let histogram_id = SeriesId::new(902);
+        let first = 1_704_067_200_000_i64;
+        let candle_points = [
+            CandlestickPoint::new(
+                TimePoint::new(first, first + DAY_MS, DAY_MS).unwrap(),
+                100.0,
+                105.0,
+                95.0,
+                102.0,
+            )
+            .unwrap(),
+            CandlestickPoint::new(
+                TimePoint::new(first + 4 * DAY_MS, first + 5 * DAY_MS, DAY_MS).unwrap(),
+                102.0,
+                108.0,
+                99.0,
+                105.0,
+            )
+            .unwrap(),
+        ];
+        let histogram_points = (1..=3)
+            .map(|day| {
+                HistogramPoint::new(
+                    TimePoint::new(first + day * DAY_MS, first + (day + 1) * DAY_MS, DAY_MS)
+                        .unwrap(),
+                    500.0,
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let mut candles = CandlestickSeries::new(candle_id);
+        candles.replace_all(candle_points).unwrap();
+        let mut histogram = HistogramSeries::new(histogram_id);
+        histogram.replace_all(histogram_points).unwrap();
+
+        let mut model = ChartModel::new();
+        model.add_series(candles).unwrap();
+        model.add_histogram_series(histogram).unwrap();
+        assert!(model.horizontal_viewport_mut().set_bar_spacing(100.0));
+
+        let scene =
+            ChartScene::from_model(&model, candle_id, histogram_id, ChartSceneConfig::default())
+                .unwrap();
+        assert_eq!(scene.candlestick_points.len(), 2);
+        assert_eq!(scene.candle_count, 5);
+        assert_eq!(
+            scene.time_scale_timestamps,
+            Some(
+                &[
+                    first,
+                    first + DAY_MS,
+                    first + 2 * DAY_MS,
+                    first + 3 * DAY_MS,
+                    first + 4 * DAY_MS
+                ][..]
+            )
+        );
+
+        let ticks = scene.build_time_axis_ticks(TimeAxisConfig {
+            left: 0.0,
+            right: 1_000.0,
+            logical_count: scene.candle_count,
+        });
+        assert!(
+            ticks
+                .iter()
+                .any(|tick| tick.timestamp_ms == first + 2 * DAY_MS)
+        );
     }
 
     #[test]

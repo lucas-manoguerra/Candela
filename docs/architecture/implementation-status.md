@@ -11,6 +11,7 @@ This document records verified implementation boundaries. It is not a promise of
 - Autoscale isolation for default and explicit overlay scales.
 - Linear tick selection with minimum-movement-aware spacing and signed logarithmic tick candidates.
 - Calendar-aware, weight-prioritized time-axis tick selection with collision-aware spacing.
+- Time-axis ticks generated from the model-owned shared logical time scale, including timestamps absent from the primary series.
 - Renderer-neutral layout, including multi-axis gutter reservation and axis-column hit routing.
 - Interaction events, hit testing, and series-specific scale navigation.
 - Renderer-neutral scene, series layers, overlay layers, and geometry contracts.
@@ -23,7 +24,7 @@ The complete upstream v5.3.0 surface remains larger than the current implementat
 
 - Complete overlay-scale series composition, ensuring every series renderer consumes the viewport and transform of its assigned scale.
 - Adaptive logarithmic formula lifecycle per viewport and exact upstream tick-selection parity.
-- Full time-scale parity: adaptive label measurement and edge alignment, shared-time-scale sparse-series mapping, and upstream-equivalent range-boundary behavior.
+- Full time-scale parity: renderer-measured label widths, adaptive edge alignment, and upstream-equivalent range-boundary behavior.
 - Pane lifecycle and multiple independently laid-out panes.
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
