@@ -5,8 +5,9 @@ use super::{HitKind, HitResult, HitSeriesId};
 use super::{HitTestContext, PaneHitTestContext, PaneHitTestObject};
 use crate::coordinates::{DataPoint, ScreenPoint};
 use crate::layout::Rect;
+use crate::pane::PaneId;
 use crate::rendering::{CandleRender, HistogramBarRender, VolumeBarRender};
-use crate::scene::{HistogramRenderLayer, RenderLayer, SeriesRenderLayer};
+use crate::scene::{CurrentPriceMarker, HistogramRenderLayer, RenderLayer, SeriesRenderLayer};
 
 #[derive(Debug, Clone)]
 /// A hit-test result paired with the index of the matched object.
@@ -451,6 +452,166 @@ impl HitTestable for HistogramRenderHitTest {
             ctx.cursor_to_data()?,
             ctx.plot_rect(),
         )
+    }
+}
+
+/// Hit-test adapter for the rendered horizontal line of a current-price marker.
+#[derive(Debug, Clone)]
+pub struct PriceLineRenderHitTest {
+    marker: CurrentPriceMarker,
+    tolerance: f64,
+}
+
+impl PriceLineRenderHitTest {
+    /// Creates a price-line hit tester from rendered marker geometry and pixel tolerance.
+    ///
+    /// Returns `None` when the tolerance is negative or non-finite. Invalid marker geometry is
+    /// skipped during hit testing and scene candidate construction.
+    pub fn new(marker: CurrentPriceMarker, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        Some(Self { marker, tolerance })
+    }
+
+    /// Returns the rendered current-price marker used by this adapter.
+    pub fn marker(&self) -> &CurrentPriceMarker {
+        &self.marker
+    }
+
+    /// Returns the pointer tolerance in screen pixels.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    fn line_rect(&self) -> Option<HitRect> {
+        if !self.marker.price.is_finite()
+            || !self.marker.y.is_finite()
+            || !self.marker.line_start_x.is_finite()
+            || !self.marker.line_end_x.is_finite()
+            || self.marker.line_end_x <= self.marker.line_start_x
+            || !self.marker.line_width.is_finite()
+            || self.marker.line_width <= 0.0
+        {
+            return None;
+        }
+        let half_width = f64::from(self.marker.line_width) * 0.5;
+        HitRect::new(
+            f64::from(self.marker.line_start_x),
+            f64::from(self.marker.y) - half_width,
+            f64::from(self.marker.line_end_x),
+            f64::from(self.marker.y) + half_width,
+        )
+    }
+
+    fn hit_test_at(
+        &self,
+        screen_x: f64,
+        screen_y: f64,
+        data_index: f64,
+        plot_rect: Rect,
+    ) -> Option<HitResult> {
+        if !screen_x.is_finite() || !screen_y.is_finite() || !data_index.is_finite() {
+            return None;
+        }
+        let rect = self.line_rect()?.intersection(plot_rect)?;
+        let (distance, screen_point) = rect.distance_to(screen_x, screen_y);
+        if distance > self.tolerance {
+            return None;
+        }
+        Some(HitResult {
+            kind: HitKind::PriceLine {
+                price: self.marker.price,
+            },
+            screen_point,
+            data_point: DataPoint {
+                index: data_index,
+                price: self.marker.price,
+            },
+            distance,
+        })
+    }
+}
+
+impl HitTestable for PriceLineRenderHitTest {
+    fn hit_test(&self, ctx: &HitTestContext) -> Option<HitResult> {
+        let data = ctx.cursor_to_data()?;
+        self.hit_test_at(ctx.screen_x, ctx.screen_y, data.index, ctx.layout.plot)
+    }
+
+    fn hit_test_in_pane(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        let data = ctx.cursor_to_data()?;
+        let legacy = ctx.hit_test_context();
+        self.hit_test_at(
+            legacy.screen_x,
+            legacy.screen_y,
+            data.index,
+            ctx.plot_rect(),
+        )
+    }
+}
+
+/// Pane-scoped current-price line candidates composed from a renderer-neutral [`RenderLayer`].
+pub struct ScenePriceLineHitTestCandidates {
+    objects: Vec<PaneHitTestObject<PriceLineRenderHitTest>>,
+}
+
+impl ScenePriceLineHitTestCandidates {
+    /// Builds price-line candidates from per-axis markers, falling back to the legacy primary marker.
+    ///
+    /// Returns `None` when the tolerance is negative or non-finite. Invalid marker geometry is
+    /// ignored; an empty layer produces an empty candidate set.
+    pub fn new(layer: &RenderLayer, tolerance: f64) -> Option<Self> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+
+        let mut objects = Vec::new();
+        if layer.price_axes.is_empty() {
+            if let Some(marker) = layer.current_price_marker.as_ref() {
+                let adapter = PriceLineRenderHitTest::new(marker.clone(), tolerance)?;
+                if adapter.line_rect().is_some() {
+                    objects.push(PaneHitTestObject::new(PaneId::PRIMARY, adapter));
+                }
+            }
+        } else {
+            for axis in &layer.price_axes {
+                let Some(marker) = axis.current_price_marker.as_ref() else {
+                    continue;
+                };
+                let Some(adapter) = PriceLineRenderHitTest::new(marker.clone(), tolerance) else {
+                    continue;
+                };
+                if adapter.line_rect().is_some() {
+                    objects.push(PaneHitTestObject::new(axis.pane_id, adapter));
+                }
+            }
+        }
+
+        Some(Self { objects })
+    }
+
+    /// Returns the number of valid price-line markers represented by these candidates.
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Returns whether no valid price-line markers were found.
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// Returns the nearest current-price line hit in the selected pane.
+    pub fn hit_test(&self, ctx: &PaneHitTestContext<'_>) -> Option<HitResult> {
+        hit_test_objects_in_pane(&self.objects, ctx).map(|result| result.hit)
+    }
+
+    /// Returns every current-price line hit in the selected pane, front-to-back.
+    pub fn hit_test_all(&self, ctx: &PaneHitTestContext<'_>) -> Vec<HitResult> {
+        hit_test_all_in_pane(&self.objects, ctx)
+            .into_iter()
+            .map(|(_, hit)| hit)
+            .collect()
     }
 }
 
@@ -1357,6 +1518,188 @@ mod rendered_candle_tests {
 
         assert!((hit.data_point.price - 150.0).abs() < 1.0);
         assert_eq!(hit.data_point.index, 7.0);
+    }
+}
+
+#[cfg(test)]
+mod scene_price_line_tests {
+    use super::*;
+    use crate::horizontal_viewport::HorizontalViewport;
+    use crate::layout::ChartLayout;
+    use crate::pane::{PaneCollection, PaneId};
+    use crate::price_scale::PriceScaleSide;
+    use crate::scene::{ChartViewportSnapshot, PriceAxisRender};
+    use crate::vertical_viewport::VerticalViewport;
+
+    fn marker(price: f64, y: f32, left: f32, right: f32) -> CurrentPriceMarker {
+        CurrentPriceMarker {
+            price,
+            y,
+            line_start_x: left,
+            line_end_x: right,
+            axis_marker_left: 1_800.0,
+            axis_marker_right: 1_900.0,
+            axis_marker_top: y - 9.0,
+            axis_marker_bottom: y + 9.0,
+            axis_on_left: false,
+            label: format!("{price}"),
+            color: crate::rendering::RenderColor::GREEN,
+            line_color: crate::rendering::RenderColor::GREEN,
+            line_width: 2.0,
+            marker_corner_radius: 2,
+            label_font_size: 12.0,
+            label_color: crate::rendering::RenderColor::rgba(255, 255, 255, 255),
+        }
+    }
+
+    fn setup() -> (ChartLayout, ChartViewportSnapshot, PaneId) {
+        let secondary_id = PaneId::new(83);
+        let mut panes = PaneCollection::new();
+        panes.add_pane(secondary_id, 1.0).unwrap();
+        let layout = ChartLayout::compute_with_panes_and_price_axis_counts(
+            1_920.0,
+            1_080.0,
+            1,
+            1,
+            panes.panes(),
+        );
+        let mut vertical = VerticalViewport::new();
+        vertical.update_auto_range(100.0, 200.0);
+        let viewport = ChartViewportSnapshot::new(HorizontalViewport::new(), vertical);
+        (layout, viewport, secondary_id)
+    }
+
+    fn axis(pane_id: PaneId, marker: CurrentPriceMarker) -> PriceAxisRender {
+        PriceAxisRender {
+            series_id: crate::series::SeriesId::new(11),
+            pane_id,
+            scale_id: None,
+            side: PriceScaleSide::Right,
+            labels: Vec::new(),
+            tick_values: Vec::new(),
+            tick_marks: Vec::new(),
+            current_price_marker: Some(marker),
+        }
+    }
+
+    #[test]
+    fn price_line_hit_matches_rendered_stroke_and_returns_marker_price_and_logical_index() {
+        let (layout, viewport, pane_id) = setup();
+        let pane = layout.pane_rect(pane_id).unwrap();
+        let x = pane.left + pane.width() * 0.6;
+        let y = pane.top + pane.height() / 2.0;
+        let marker = marker(123.45, y as f32, pane.left as f32, pane.right as f32);
+        let ctx =
+            HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y + 2.0, 100).unwrap();
+        let adapter = PriceLineRenderHitTest::new(marker, 1.0).unwrap();
+        let hit = adapter.hit_test_in_pane(&ctx).unwrap();
+        assert_eq!(hit.kind, HitKind::PriceLine { price: 123.45 });
+        assert_eq!(hit.data_point.price, 123.45);
+        assert!(hit.data_point.index > 0.0 && hit.data_point.index < 99.0);
+        assert_eq!(hit.distance, 1.0);
+        assert!(
+            adapter
+                .hit_test_in_pane(
+                    &HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, y + 3.1, 100)
+                        .unwrap()
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn scene_price_lines_are_composed_per_axis_and_clipped_to_their_pane() {
+        let (layout, viewport, pane_id) = setup();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let secondary = layout.pane_rect(pane_id).unwrap();
+        let primary_y = primary.top + primary.height() / 2.0;
+        let secondary_y = secondary.top + secondary.height() / 2.0;
+        let layer = RenderLayer {
+            price_axes: vec![
+                axis(
+                    PaneId::PRIMARY,
+                    marker(
+                        101.0,
+                        primary_y as f32,
+                        primary.left as f32,
+                        primary.right as f32,
+                    ),
+                ),
+                axis(
+                    pane_id,
+                    marker(
+                        202.0,
+                        secondary_y as f32,
+                        secondary.left as f32,
+                        secondary.right as f32,
+                    ),
+                ),
+            ],
+            current_price_marker: Some(marker(
+                999.0,
+                secondary_y as f32,
+                secondary.left as f32,
+                secondary.right as f32,
+            )),
+            ..RenderLayer::default()
+        };
+        let candidates = ScenePriceLineHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert_eq!(candidates.len(), 2);
+        let x = secondary.left + secondary.width() / 2.0;
+        let ctx =
+            HitTestContext::new_for_pane(&viewport, &layout, pane_id, x, secondary_y, 100).unwrap();
+        assert_eq!(
+            candidates.hit_test(&ctx).unwrap().kind,
+            HitKind::PriceLine { price: 202.0 }
+        );
+        assert_eq!(candidates.hit_test_all(&ctx).len(), 1);
+    }
+
+    #[test]
+    fn scene_price_line_candidates_use_legacy_primary_marker_only_without_axis_layers() {
+        let (layout, viewport, _) = setup();
+        let primary = layout.pane_rect(PaneId::PRIMARY).unwrap();
+        let y = primary.top + primary.height() / 2.0;
+        let layer = RenderLayer {
+            current_price_marker: Some(marker(
+                88.0,
+                y as f32,
+                primary.left as f32,
+                primary.right as f32,
+            )),
+            ..RenderLayer::default()
+        };
+        let candidates = ScenePriceLineHitTestCandidates::new(&layer, 1.0).unwrap();
+        assert_eq!(candidates.len(), 1);
+        let ctx = HitTestContext::new_for_pane(
+            &viewport,
+            &layout,
+            PaneId::PRIMARY,
+            primary.left + primary.width() / 2.0,
+            y,
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            candidates.hit_test(&ctx).unwrap().kind,
+            HitKind::PriceLine { price: 88.0 }
+        );
+    }
+
+    #[test]
+    fn price_line_builder_rejects_invalid_tolerance_and_skips_invalid_marker_geometry() {
+        let layer = RenderLayer::default();
+        assert!(ScenePriceLineHitTestCandidates::new(&layer, f64::NAN).is_none());
+        assert!(ScenePriceLineHitTestCandidates::new(&layer, -1.0).is_none());
+        let invalid = RenderLayer {
+            current_price_marker: Some(marker(f64::NAN, 100.0, 200.0, 100.0)),
+            ..RenderLayer::default()
+        };
+        assert!(
+            ScenePriceLineHitTestCandidates::new(&invalid, 1.0)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
 
