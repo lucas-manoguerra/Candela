@@ -24,6 +24,12 @@ const CANDLE_SERIES: SeriesId = SeriesId::new(1);
 
 const VOLUME_SERIES: SeriesId = SeriesId::new(2);
 
+#[derive(Default)]
+struct FitContentState {
+    needs_fit_content: bool,
+    history_loaded: bool,
+}
+
 struct TradingExample {
     runtime: Runtime,
 
@@ -43,7 +49,7 @@ struct TradingExample {
 
     interaction: InteractionController,
 
-    needs_fit_content: bool,
+    fit_content: FitContentState,
 }
 
 impl TradingExample {
@@ -81,7 +87,10 @@ impl TradingExample {
 
             interaction: InteractionController::new(1.0, 1.0),
 
-            needs_fit_content: true,
+            fit_content: FitContentState {
+                needs_fit_content: true,
+                history_loaded: false,
+            },
         };
 
         app.restart_feed();
@@ -101,7 +110,8 @@ impl TradingExample {
 
         self.candles.clear();
         self.model.reset_viewports();
-        self.needs_fit_content = true;
+        self.fit_content.needs_fit_content = true;
+        self.fit_content.history_loaded = false;
 
         self.status = format!("Loading {} | {}...", self.symbol, self.interval);
 
@@ -117,6 +127,7 @@ impl TradingExample {
             match event {
                 MarketEvent::Historical(candles) => {
                     merge_history(&mut self.candles, candles);
+                    self.fit_content.history_loaded = true;
 
                     self.status =
                         format!("{} candles | waiting for live stream", self.candles.len());
@@ -216,7 +227,7 @@ impl eframe::App for TradingExample {
                 self.interval,
                 &mut self.model,
                 &mut self.interaction,
-                &mut self.needs_fit_content,
+                &mut self.fit_content,
             );
         });
 
@@ -231,7 +242,7 @@ fn draw_chart(
     interval: Interval,
     model: &mut ChartModel,
     interaction: &mut InteractionController,
-    needs_fit_content: &mut bool,
+    fit_content: &mut FitContentState,
 ) {
     let response = ui.interact(
         rect,
@@ -285,9 +296,9 @@ fn draw_chart(
         return;
     }
 
-    if *needs_fit_content {
+    if fit_content.needs_fit_content && fit_content.history_loaded {
         let _ = model.fit_content(logical_count, layout.plot_width());
-        *needs_fit_content = false;
+        fit_content.needs_fit_content = false;
     }
 
     let padding = ((max_price - min_price).abs() * 0.04)
