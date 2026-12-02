@@ -102,7 +102,7 @@ impl Component for AppModel {
 
     view! {
         gtk::ApplicationWindow {
-            set_title: Some("Candela · Relm4 trading chart"),
+            set_title: Some("Candela Â· Relm4 trading chart"),
             set_default_size: (1280, 800),
             gtk::Box {
                 set_orientation: gtk::Orientation::Vertical,
@@ -191,7 +191,7 @@ impl Component for AppModel {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let (feed_cancel, _) = watch::channel(0_u64);
-        let model = Self {
+        let mut model = Self {
             chart: Rc::new(RefCell::new(ChartState::new())),
             chart_area: None,
             generation: 0,
