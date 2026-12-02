@@ -12,13 +12,6 @@ Do not report vulnerabilities in public issues. Use GitHub's private vulnerabili
 
 Reports may include memory safety, denial of service, unsafe input handling, dependency vulnerabilities, and unintended data exposure. The crate forbids unsafe Rust at the crate root. Reports involving unsafe dependencies or attempts to weaken this policy are in scope.
 
-## Known dependency advisory exceptions
-
-- **RUSTSEC-2024-0429 / GHSA-wrw7-89jp-8q8g — glib 0.18.x (moderate).** Dioxus Desktop's Linux backend brings in gtk-rs 0.18 through tao/wry, which constrains glib to the affected 0.18 line. The upstream fix is glib 0.20.0; forcing that version into the gtk-rs 0.18 graph is not semver-compatible. The affected API is `VariantStrIter`; a source scan of the resolved Rust registry dependencies found no call sites outside glib's own declaration/implementation. This is a documented residual dependency risk, not a claim that the dependency is patched. The exact advisory is allowlisted in `deny.toml` and the GitHub Dependency Review workflow so other advisories remain blocking. Re-evaluate and remove both exceptions as soon as Dioxus/wry adopts gtk-rs 0.20 or newer.
-- **RUSTSEC-2026-0097 / GHSA-cq8v-f236-94qc — rand 0.7.3 (low).** The lockfile includes this crate only through the build-time chain `phf_generator → phf_codegen → selectors → kuchikiki → wry`; it is not a runtime dependency of the example. The vulnerable behavior requires both `log` and `thread_rng` features plus a custom logger that calls `rand::rng()` during reseeding. The resolved feature tree enables neither `log` nor `thread_rng`, and a source scan found no calls to `rand::thread_rng()` or `rand::rng()` in the resolved registry sources. This exact low-severity advisory is allowlisted for dependency review; all other advisories remain blocking. Re-evaluate when the upstream Wry/HTML parser build-dependency chain no longer pulls rand 0.7.x.
-
-These are explicit, narrowly scoped exceptions for the Dioxus Desktop dependency graph; they are not general waivers for glib or rand. Remove each exception when its upstream dependency chain can resolve to a patched version.
-
 ## Automated code-review guidance
 
 Automated reviewers (including Codex) should use this policy when inspecting changes that may affect security:
