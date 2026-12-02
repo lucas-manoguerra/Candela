@@ -36,6 +36,6 @@ jobs:
           # Explicitly compare main to the selected ref for manual runs.
           base-ref: ${{ github.event.pull_request.base.ref || 'main' }}
           head-ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
-          # Only the Linux GTK advisory still reported by GitHub Dependency Review
-          # is accepted; all other findings remain blocking.
-          allow-ghsas: GHSA-wrw7-89jp-8q8g
+          # Only the two documented transitive Dioxus Desktop advisories are
+          # accepted; all other findings remain blocking.
+          allow-ghsas: GHSA-wrw7-89jp-8q8g, GHSA-cq8v-f236-94qc
