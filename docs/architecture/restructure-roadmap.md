@@ -130,3 +130,14 @@ All benchmark groups should use deterministic generated data, black-box inputs/o
 - No performance claim without reproducible measurements including integration overhead.
 - No completed parity item without behavioral tests and a documented upstream reference.
 - No production renderer/text/platform dependency selected without target, license, and benchmark review.
+
+## Text subsystem workstream
+
+The current renderer audit and proposed ADR 0007 establish a dedicated text workstream. Do not add a text dependency to the core crate.
+
+- Define a Candela-owned text request/style, metrics, positioned-glyph, and raster-image contract.
+- Keep shaping/layout headless and usable by both CPU and GPU paths.
+- Evaluate COSMIC Text + Swash for shaping/measurement/rasterization and Glyphon as an optional wgpu glyph-atlas/render-pass adapter; compare a CPU-only baseline.
+- Preserve framework-native text only as a temporary adapter/reference path while common metrics and visual fixtures are built.
+- Test font fallback, mixed scripts, baseline/advance/ink bounds, fractional DPI, cold/warm caches, atlas pressure, and text updates on crosshair/price labels.
+- No final font or glyph dependency is selected until compatibility with Rust 1.88, licensing, target coverage, deterministic headless tests, and benchmark evidence are reviewed.

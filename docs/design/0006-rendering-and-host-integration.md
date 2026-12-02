@@ -106,3 +106,7 @@ No candidate is accepted solely on ecosystem popularity. Production choices requ
 - https://github.com/pop-os/cosmic-text
 - https://www.libsdl.org/
 - https://www.glfw.org/
+
+## Text integration note
+
+Text shaping and measurement must work without a GPU. A wgpu-only glyph renderer may be used as an optional adapter, but cannot become the core text contract. See [ADR 0007](0007-text-layout-and-glyph-rendering.md) for the text pipeline and Glyphon/COSMIC Text evaluation.
