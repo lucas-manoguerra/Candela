@@ -10,6 +10,14 @@ cargo run --manifest-path examples/rune/Cargo.toml
 
 The app starts with deterministic sample candles, then loads 500 candles and live kline updates from Binance. Use the symbol and timeframe controls to switch markets. Feed generations prevent late events from a previous selection from overwriting the active chart.
 
+## Chart interaction
+
+- Drag horizontally over the plot to pan through history.
+- Use the mouse wheel to zoom the time scale; the zoom is clamped to the chart model's supported range.
+- Use a precise trackpad/touch scroll to pan horizontally, and a pinch gesture to zoom.
+- Move the pointer over the plot to display Candela's price/time crosshair and axis badges.
+- Price, volume, and time axis labels are rendered from Candela's scene output and follow the actual Rune canvas allocation.
+
 ## Headless preview
 
 ```powershell

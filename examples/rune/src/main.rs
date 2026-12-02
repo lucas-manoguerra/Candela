@@ -7,7 +7,7 @@
 use std::{sync::mpsc as std_mpsc, thread};
 
 use candela_chart::{
-    ChartModel, ChartScene, ChartSceneConfig, RenderColor,
+    ChartModel, ChartScene, ChartSceneConfig, RenderColor, ScreenPoint,
     autoscale::update_model_auto_ranges,
     histogram::HistogramSeries,
     layout::ChartLayout,
@@ -49,6 +49,11 @@ struct State {
     events: Option<std_mpsc::Receiver<FeedOutput>>,
     sidebar_width: f32,
     sidebar_drag_start: f32,
+    zoom_x: f64,
+    right_offset: f64,
+    chart_drag_start_offset: f64,
+    chart_size: [f32; 2],
+    pointer_position: Option<[f32; 2]>,
 }
 
 impl Default for State {
@@ -64,6 +69,11 @@ impl Default for State {
             events: None,
             sidebar_width: 64.0,
             sidebar_drag_start: 64.0,
+            zoom_x: 1.0,
+            right_offset: 0.0,
+            chart_drag_start_offset: 0.0,
+            chart_size: [1120.0, 620.0],
+            pointer_position: None,
         }
     }
 }
@@ -257,7 +267,14 @@ fn build_chart_model(candles: &[MarketCandle], interval: Interval) -> ChartModel
     model
 }
 
-fn chart_shape(candles: &[MarketCandle], interval: Interval, size: [f32; 2]) -> Shape {
+fn chart_shape(
+    candles: &[MarketCandle],
+    interval: Interval,
+    size: [f32; 2],
+    zoom_x: f64,
+    right_offset: f64,
+    pointer_position: Option<[f32; 2]>,
+) -> Shape {
     let width = if size[0].is_finite() {
         size[0].max(1.0)
     } else {
@@ -295,6 +312,8 @@ fn chart_shape(candles: &[MarketCandle], interval: Interval, size: [f32; 2]) -> 
         return shape.view_box(width, height);
     }
     let _ = model.fit_content(candles.len(), layout.plot_width());
+    let _ = model.set_zoom_x(zoom_x);
+    let _ = model.set_right_offset(right_offset);
     if let Some(visible) = model
         .horizontal_viewport()
         .visible_range(candles.len().checked_sub(1), layout.plot_width())
@@ -308,6 +327,10 @@ fn chart_shape(candles: &[MarketCandle], interval: Interval, size: [f32; 2]) -> 
         ChartSceneConfig {
             screen_width: f64::from(width),
             screen_height: f64::from(height),
+            crosshair_pos: pointer_position.map(|[x, y]| ScreenPoint {
+                x: f64::from(x),
+                y: f64::from(y),
+            }),
             ..ChartSceneConfig::default()
         },
     ) else {
@@ -360,7 +383,110 @@ fn chart_shape(candles: &[MarketCandle], interval: Interval, size: [f32; 2]) -> 
             grid_color,
         );
     }
+    if let Some(crosshair) = overlay.crosshair {
+        let color = to_color(crosshair.color);
+        shape = shape.line(
+            [crosshair.x, crosshair.vertical_line_top],
+            [crosshair.x, crosshair.vertical_line_bottom],
+            crosshair.line_width,
+            LineCap::Butt,
+            color,
+        );
+        shape = shape.line(
+            [crosshair.horizontal_line_left, crosshair.y],
+            [crosshair.horizontal_line_right, crosshair.y],
+            crosshair.line_width,
+            LineCap::Butt,
+            color,
+        );
+    }
     shape.view_box(width, height)
+}
+
+fn chart_axis_labels(
+    candles: &[MarketCandle],
+    interval: Interval,
+    size: [f32; 2],
+    zoom_x: f64,
+    right_offset: f64,
+    pointer_position: Option<[f32; 2]>,
+) -> Vec<(f32, f32, String, Color)> {
+    if candles.is_empty() {
+        return Vec::new();
+    }
+    let layout = ChartLayout::compute(f64::from(size[0]), f64::from(size[1]));
+    if !layout.is_valid() {
+        return Vec::new();
+    }
+    let mut model = build_chart_model(candles, interval);
+    let _ = model.fit_content(candles.len(), layout.plot_width());
+    let _ = model.set_zoom_x(zoom_x);
+    let _ = model.set_right_offset(right_offset);
+    if let Some(visible) = model
+        .horizontal_viewport()
+        .visible_range(candles.len().checked_sub(1), layout.plot_width())
+    {
+        let _ = update_model_auto_ranges(&mut model, visible);
+    }
+    let Ok(scene) = ChartScene::from_model(
+        &model,
+        CANDLE_SERIES,
+        VOLUME_SERIES,
+        ChartSceneConfig {
+            screen_width: f64::from(size[0]),
+            screen_height: f64::from(size[1]),
+            crosshair_pos: pointer_position.map(|[x, y]| ScreenPoint {
+                x: f64::from(x),
+                y: f64::from(y),
+            }),
+            ..ChartSceneConfig::default()
+        },
+    ) else {
+        return Vec::new();
+    };
+    let overlay = scene.build_overlay_layer(&layout);
+    let mut labels = Vec::new();
+    for axis in &overlay.price_axes {
+        labels.extend(axis.labels.iter().map(|label| {
+            (
+                label.x - if label.right_aligned { 42.0 } else { 2.0 },
+                label.y - 7.0,
+                label.text.clone(),
+                to_color(label.color),
+            )
+        }));
+    }
+    labels.extend(overlay.volume_axis_labels.iter().map(|label| {
+        (
+            label.x - 2.0,
+            label.y - 7.0,
+            label.text.clone(),
+            to_color(label.color),
+        )
+    }));
+    labels.extend(overlay.time_axis_labels.iter().map(|label| {
+        (
+            label.x - 22.0,
+            label.y - 5.0,
+            label.text.clone(),
+            to_color(label.color),
+        )
+    }));
+    if let Some(crosshair) = &overlay.crosshair {
+        labels.push((
+            crosshair.price_marker_left + 4.0,
+            crosshair.price_marker_top + 2.0,
+            crosshair.price_label.clone(),
+            to_color(crosshair.label_color),
+        ));
+        labels.push((
+            crosshair.time_marker_left + 4.0,
+            crosshair.time_marker_top + 2.0,
+            crosshair.time_label.clone(),
+            to_color(crosshair.label_color),
+        ));
+    }
+    labels
 }
 
 fn select_symbol(state: &mut State, symbol: &'static str) {
@@ -379,6 +505,15 @@ fn select_interval(state: &mut State, interval: Interval) {
 
 fn sidebar_width_after_drag(start: f32, dx: f32) -> f32 {
     (start - dx).clamp(40.0, 320.0)
+}
+
+fn chart_pan_offset_after_drag(start: f64, dx: f32, zoom_x: f64) -> f64 {
+    let spacing = candela_chart::horizontal_viewport::DEFAULT_BAR_SPACING * zoom_x;
+    start - f64::from(dx) / spacing
+}
+
+fn chart_zoom_after_wheel(current: f64, delta_y: f32) -> f64 {
+    (current * f64::from((-delta_y * 0.12).exp())).clamp(0.1, 2.5)
 }
 
 fn view(state: &State, _: &mut Cx<State>) -> El {
@@ -485,12 +620,82 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(text(state.status.clone()).color(muted));
     let chart_candles = state.candles.clone();
     let chart_interval = state.interval;
-    let chart = canvas_with(move |size, _scale| chart_shape(&chart_candles, chart_interval, size))
-        .key("candela-chart")
-        .w_full()
+    let chart_zoom = state.zoom_x;
+    let chart_offset = state.right_offset;
+    let chart_pointer = state.pointer_position;
+    let chart = canvas_with(move |size, _scale| {
+        chart_shape(
+            &chart_candles,
+            chart_interval,
+            size,
+            chart_zoom,
+            chart_offset,
+            chart_pointer,
+        )
+    })
+    .key("candela-chart")
+    .w_full()
+    .grow(1.0)
+    .fill(bg)
+    .cursor(rune::Cursor::Grab)
+    .on_drag(|state: &mut State, drag, tx| match drag.phase {
+        Phase::Down => state.chart_drag_start_offset = state.right_offset,
+        Phase::Move => {
+            state.right_offset =
+                chart_pan_offset_after_drag(state.chart_drag_start_offset, drag.dx, state.zoom_x);
+            tx.instant();
+        }
+        Phase::Up => {
+            if drag.cancelled() {
+                state.right_offset = state.chart_drag_start_offset;
+                tx.instant();
+            }
+        }
+    })
+    .on_wheel(|state: &mut State, event: rune::WheelEvent, tx| {
+        if event.touch || event.precise {
+            let delta = if event.dx.abs() > event.dy.abs() {
+                event.dx
+            } else {
+                event.dy
+            };
+            state.right_offset =
+                chart_pan_offset_after_drag(state.right_offset, delta, state.zoom_x);
+        } else {
+            state.zoom_x = chart_zoom_after_wheel(state.zoom_x, event.dy);
+        }
+        tx.instant();
+        true
+    })
+    .on_magnify(|state: &mut State, event: rune::MagnifyEvent, tx| {
+        state.zoom_x = (state.zoom_x * f64::from(1.0 + event.delta)).clamp(0.1, 2.5);
+        tx.instant();
+        true
+    })
+    .on_pointer_move_local(|state: &mut State, pointer, tx| {
+        state.pointer_position = Some([pointer.x, pointer.y]);
+        tx.instant();
+    })
+    .on_layout(|state: &mut State, [_, _, width, height]| {
+        state.chart_size = [width, height];
+    });
+    let chart_labels = chart_axis_labels(
+        &state.candles,
+        state.interval,
+        state.chart_size,
+        state.zoom_x,
+        state.right_offset,
+        state.pointer_position,
+    );
+    let mut chart_stack = el().w_full().grow(1.0).child(chart);
+    for (x, y, label, color) in chart_labels {
+        chart_stack = chart_stack.child(text(label).color(color).absolute(x, y));
+    }
+    let chart_area = col()
         .grow(1.0)
-        .fill(bg);
-    let chart_area = col().grow(1.0).min_h(0.0).child(market_header).child(chart);
+        .min_h(0.0)
+        .child(market_header)
+        .child(chart_stack);
 
     let grip = el()
         .key("sidebar-resize")
@@ -588,5 +793,40 @@ mod tests {
     fn sidebar_resizing_respects_the_forty_pixel_minimum() {
         assert_eq!(sidebar_width_after_drag(64.0, 80.0), 40.0);
         assert_eq!(sidebar_width_after_drag(64.0, -400.0), 320.0);
+    }
+
+    #[test]
+    fn chart_pan_and_zoom_update_the_persistent_viewport() {
+        let offset = chart_pan_offset_after_drag(0.0, 60.0, 1.0);
+        assert!(offset < 0.0);
+        assert!(chart_zoom_after_wheel(1.0, -1.0) > 1.0);
+        assert!(chart_zoom_after_wheel(1.0, 1.0) < 1.0);
+        assert_eq!(chart_zoom_after_wheel(2.5, -100.0), 2.5);
+        assert_eq!(chart_zoom_after_wheel(0.1, 100.0), 0.1);
+    }
+
+    #[test]
+    fn chart_exposes_formatted_price_and_time_axis_labels() {
+        let labels = chart_axis_labels(
+            &demo_market_data(),
+            Interval::OneMinute,
+            [1120.0, 620.0],
+            1.0,
+            0.0,
+            None,
+        );
+        assert!(labels.len() >= 10);
+        assert!(labels.iter().all(|(_, _, label, _)| !label.is_empty()));
+        assert!(labels.iter().any(|(_, y, _, _)| *y > 500.0));
+
+        let crosshair_labels = chart_axis_labels(
+            &demo_market_data(),
+            Interval::OneMinute,
+            [1120.0, 620.0],
+            1.0,
+            0.0,
+            Some([500.0, 300.0]),
+        );
+        assert!(crosshair_labels.len() > labels.len());
     }
 }
