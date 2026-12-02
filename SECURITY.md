@@ -12,6 +12,10 @@ Do not report vulnerabilities in public issues. Use GitHub's private vulnerabili
 
 Reports may include memory safety, denial of service, unsafe input handling, dependency vulnerabilities, and unintended data exposure. The crate forbids unsafe Rust at the crate root. Reports involving unsafe dependencies or attempts to weaken this policy are in scope.
 
+## Known dependency advisory exception
+
+- **RUSTSEC-2024-0429 / GHSA-wrw7-89jp-8q8g — glib 0.18.x (moderate).** Dioxus Desktop's Linux backend brings in gtk-rs 0.18 through tao/wry, which constrains glib to the affected 0.18 line. The upstream fix is glib 0.20.0; forcing that version into the gtk-rs 0.18 graph is not semver-compatible. The affected API is `VariantStrIter`; a source scan of the resolved Rust registry dependencies found no call sites outside glib's own declaration/implementation. This is a documented residual dependency risk, not a claim that the dependency is patched. The exact advisory is allowlisted in `deny.toml` and the GitHub Dependency Review workflow so other advisories remain blocking. Re-evaluate and remove both exceptions as soon as Dioxus/wry adopts gtk-rs 0.20 or newer. Until then, retain Linux Dioxus support only with this explicit risk acceptance.
+
 ## Automated code-review guidance
 
 Automated reviewers (including Codex) should use this policy when inspecting changes that may affect security:

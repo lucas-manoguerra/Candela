@@ -32,3 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/dependency-review-action@v5
+        with:
+          # Accepted transitive Linux-only glib 0.18 advisory; rationale and
+          # upstream migration condition are documented in SECURITY.md.
+          allow-ghsas: GHSA-wrw7-89jp-8q8g

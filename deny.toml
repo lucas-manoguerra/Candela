@@ -1,5 +1,13 @@
 [advisories]
 yanked = "deny"
+ignore = [
+    # RUSTSEC-2024-0429 / GHSA-wrw7-89jp-8q8g: glib 0.18 is pinned transitively
+    # by Dioxus Desktop's Linux GTK/WebKit backend (gtk-rs 0.18). The fix is
+    # glib 0.20, which is incompatible with the current gtk 0.18 dependency line.
+    # The affected VariantStrIter API is not called by Candela or its resolved
+    # dependency sources. Re-evaluate when Dioxus/wry moves to gtk-rs 0.20+.
+    "RUSTSEC-2024-0429",
+]
 
 [licenses]
 version = 2
