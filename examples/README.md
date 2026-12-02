@@ -1,4 +1,4 @@
-﻿# UI toolkit examples
+# UI toolkit examples
 
 These standalone applications demonstrate the same Candela trading-chart workflow in different Rust UI ecosystems. The core crate stays renderer- and GUI-independent; each host draws Candela's renderer-neutral scene using its native drawing API.
 
