@@ -580,7 +580,11 @@ mod tests {
         let scale_id = PriceScaleId::new(9_486);
         let mut model = ChartModel::new();
         for id in [primary_right, primary_left, secondary, overlay] {
-            model.add_series(CandlestickSeries::new(id)).unwrap();
+            let mut series = CandlestickSeries::new(id);
+            series
+                .replace_all([candle(0, 100.0, 120.0, 90.0, 110.0)])
+                .unwrap();
+            model.add_series(series).unwrap();
         }
         model.add_pane(pane_id, 1.0).unwrap();
         model.assign_series_to_pane(secondary, pane_id).unwrap();
@@ -622,7 +626,7 @@ mod tests {
                 Some(PriceScaleSide::Right),
                 20.0
             ),
-            (39.0, 0.0)
+            (23.5, 0.0)
         );
         assert_eq!(
             marker_margins_for_scale(
@@ -632,15 +636,15 @@ mod tests {
                 Some(PriceScaleSide::Left),
                 20.0
             ),
-            (0.0, 39.0)
+            (0.0, 23.5)
         );
         assert_eq!(
             marker_margins_for_scale(&model, pane_id, None, Some(PriceScaleSide::Right), 20.0),
-            (0.0, 39.0)
+            (0.0, 23.5)
         );
         assert_eq!(
             marker_margins_for_scale(&model, pane_id, Some(scale_id), None, 20.0),
-            (39.0, 0.0)
+            (23.5, 0.0)
         );
     }
     #[test]
