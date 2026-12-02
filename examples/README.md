@@ -32,8 +32,7 @@ The reusable transport and market-data types live in `support/`; toolkit project
 | GTK4 | [`gtk4/`](gtk4/) | `cargo run --manifest-path examples/gtk4/Cargo.toml` (Linux) |
 | Relm4 | [`relm4/`](relm4/) | `cargo run --manifest-path examples/relm4/Cargo.toml` (Linux) |
 | Slint | [`slint/`](slint/) | `cargo run --manifest-path examples/slint/Cargo.toml` |
-| Dioxus Desktop | planned | — |
-| Rune (Anomaly / OpenCode) | planned | — |
+| Dioxus Desktop | [dioxus-desktop/](dioxus-desktop/) | `cargo run --manifest-path examples/dioxus-desktop/Cargo.toml` |
 
 From a clean machine with Rust installed, run and launch the egui project without cloning the repository:
 
@@ -42,7 +41,9 @@ From a clean machine with Rust installed, run and launch the egui project withou
 - **Linux (GTK4):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-gtk4-example && candela-gtk4-example`
 - **Linux (Relm4):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-relm4-example && candela-relm4-example`
 - **Slint:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-slint-example && candela-slint-example`
+- **Dioxus Desktop:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-dioxus-desktop-example && candela-dioxus-desktop-example`
 - **PowerShell (Slint):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-slint-example; if ($LASTEXITCODE -eq 0) { candela-slint-example }`
+- **PowerShell (Dioxus Desktop):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-dioxus-desktop-example; if ($LASTEXITCODE -eq 0) { candela-dioxus-desktop-example }`
 
 The Iced and Relm4 projects use the same pattern with the package and binary names `candela-iced-example` and `candela-relm4-example`.
 
@@ -53,6 +54,7 @@ Local commands build and launch directly from the checkout. Each remote one-line
 - egui/eframe: no toolkit-specific system packages on supported desktop targets; a working graphics stack is required.
 - GTK4 and Relm4: native GTK 4 development/runtime libraries are required (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-4-dev`). Both examples are initially supported on Linux.
 - Slint: native desktop backend for Windows, macOS, and Linux. Debian/Ubuntu build dependencies: `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libfontconfig1-dev`.
+- Dioxus Desktop: system WebView (WebView2 on Windows, WebKit on macOS, WebKitGTK 4.1 on Linux). Debian/Ubuntu build dependencies: `sudo apt install build-essential curl wget file libxdo-dev libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config`.
 - Other toolkits: see each project's README for platform-specific prerequisites and MSRV.
 
 ## Binance endpoints

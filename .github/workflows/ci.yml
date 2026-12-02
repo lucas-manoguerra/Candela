@@ -34,7 +34,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test-linux:
@@ -45,7 +45,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
       - run: cargo test --workspace --all-features --locked
 
   test-windows:
@@ -74,7 +74,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
       - run: cargo check --workspace --all-targets --all-features --locked
 
   docs:
@@ -85,8 +85,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo package --locked
+      - name: Smoke-test Dioxus Desktop installation
+        run: cargo install --path examples/dioxus-desktop --locked --debug --root target/dioxus-install-smoke --force
