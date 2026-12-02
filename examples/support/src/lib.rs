@@ -348,6 +348,16 @@ pub async fn run_market_feed(
                     "Binance WebSocket connection timed out after {}s",
                     CONNECT_TIMEOUT.as_secs()
                 )));
+                // A WebSocket timeout does not imply that the independent REST
+                // endpoint is unavailable. Keep historical data visible during
+                // a streaming outage, just as for an explicit connection error.
+                if let Err(history_error) =
+                    send_history_snapshot(&client, &symbol, interval, &sender).await
+                {
+                    let _ = sender.send(MarketEvent::Error(format!(
+                        "history request failed while reconnecting: {history_error}"
+                    )));
+                }
             }
             Ok(Ok((socket, _))) => {
                 let mut next_backfill_attempt = Instant::now() + Duration::from_secs(10);
