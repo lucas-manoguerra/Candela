@@ -33,7 +33,6 @@ The reusable transport and market-data types live in `support/`; toolkit project
 | Relm4 | planned | — |
 | Slint | planned | — |
 | Dioxus Desktop | planned | — |
-| GPUI | planned | — |
 | Rune (Anomaly / OpenCode) | planned | — |
 
 From a clean machine with Rust installed, run and launch the egui project without cloning the repository:
