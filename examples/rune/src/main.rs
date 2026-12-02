@@ -676,6 +676,12 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         state.pointer_position = Some([pointer.x, pointer.y]);
         tx.instant();
     })
+    .on_hover_change(|state: &mut State, hovered, tx| {
+        if !hovered {
+            state.pointer_position = None;
+            tx.instant();
+        }
+    })
     .on_layout(|state: &mut State, [_, _, width, height]| {
         state.chart_size = [width, height];
     });
