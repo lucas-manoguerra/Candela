@@ -2,6 +2,8 @@
 
 This document records verified implementation boundaries. It is not a promise of complete Lightweight Charts compatibility.
 
+See the [v5.3.0 parity inventory](../parity/README.md) for the pinned upstream source, public API surface, official examples, and detailed coverage matrix.
+
 ## Implemented foundations
 
 - Native chart model and typed candlestick and histogram data.
