@@ -1,0 +1,29 @@
+﻿# Candela + Rune desktop example
+
+This example builds a native trading terminal with [Rune](https://github.com/anomalyco/rune), the GPU-rendered Rust UI framework. Candela remains the chart model and renderer-neutral scene source; Rune owns the native window, layout, controls, and GPU presentation.
+
+## Run
+
+```powershell
+cargo run -p candela-rune-example
+```
+
+The app starts with deterministic sample candles, then loads 500 candles and live kline updates from Binance. Use the symbol and timeframe controls to switch markets. Feed generations prevent late events from a previous selection from overwriting the active chart.
+
+## Headless preview
+
+```powershell
+cargo run -p candela-rune-example -- --snap target/candela-rune.png
+```
+
+Headless runs use deterministic sample data and do not require network access or a display server.
+
+## Rune dependency pin
+
+Rune is pre-release. This example pins `anomalyco/rune` to revision `36b387414a99c902f072933474376ebf4ba710d3`; the root workspace mirrors Rune's required `[patch.crates-io]` entries at that same revision. When updating Rune, update the dependency and every patch together after checking the upstream `Cargo.toml`.
+
+## Platform prerequisites
+
+- Windows: MSVC toolchain and Visual Studio C++ build tools.
+- Linux: `libxkbcommon-dev`, `libwayland-dev`, X11 development libraries, `pkg-config`, and a working GPU/Vulkan driver for visible desktop rendering. Headless snapshots need no display server.
+- macOS: Xcode command-line tools.

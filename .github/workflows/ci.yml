@@ -47,6 +47,8 @@ jobs:
       - name: Install native Linux UI dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
       - run: cargo test --workspace --all-features --locked
+      - name: Render Rune example headlessly
+        run: cargo run --locked -p candela-rune-example -- --snap target/candela-rune.png
 
   test-windows:
     name: Tests (Windows)
@@ -75,7 +77,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
-      - run: cargo check --workspace --all-targets --all-features --locked
+      - run: cargo check --workspace --exclude candela-rune-example --all-targets --all-features --locked
 
   docs:
     name: Documentation and package

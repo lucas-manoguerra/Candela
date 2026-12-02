@@ -1,0 +1,549 @@
+//! Native Rune trading terminal backed by Candela's renderer-neutral chart scene.
+//! Run `cargo run -p candela-rune-example`; headless preview:
+//! `cargo run -p candela-rune-example -- --snap target/candela-rune.png`.
+
+#![forbid(unsafe_code)]
+
+use std::{sync::mpsc as std_mpsc, thread};
+
+use candela_chart::{
+    ChartModel, ChartScene, ChartSceneConfig, RenderColor,
+    autoscale::update_model_auto_ranges,
+    histogram::HistogramSeries,
+    layout::ChartLayout,
+    series::{CandlestickSeries, SeriesId},
+};
+use candela_example_support::{
+    Interval, MarketCandle, MarketEvent, merge_history, run_market_feed,
+};
+use rune::{AppSpec, Color, Cx, El, LineCap, Phase, Shape, Tx, canvas, col, el, row, text};
+use tokio::sync::mpsc;
+
+const SYMBOLS: [&str; 5] = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
+const CANDLE_SERIES: SeriesId = SeriesId::new(1);
+const VOLUME_SERIES: SeriesId = SeriesId::new(2);
+const CHART_WIDTH: f32 = 1120.0;
+const CHART_HEIGHT: f32 = 620.0;
+
+#[derive(Debug)]
+struct FeedCommand {
+    generation: u64,
+    symbol: String,
+    interval: Interval,
+}
+
+#[derive(Debug)]
+struct FeedOutput {
+    generation: u64,
+    event: MarketEvent,
+}
+
+struct State {
+    symbol: String,
+    interval: Interval,
+    candles: Vec<MarketCandle>,
+    status: String,
+    generation: u64,
+    commands: Option<mpsc::UnboundedSender<FeedCommand>>,
+    events: Option<std_mpsc::Receiver<FeedOutput>>,
+    sidebar_width: f32,
+    sidebar_drag_start: f32,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            symbol: "BTCUSDT".to_owned(),
+            interval: Interval::OneMinute,
+            candles: demo_market_data(),
+            status: "Demo data | connecting to Binance".to_owned(),
+            generation: 0,
+            commands: None,
+            events: None,
+            sidebar_width: 64.0,
+            sidebar_drag_start: 64.0,
+        }
+    }
+}
+
+fn demo_market_data() -> Vec<MarketCandle> {
+    let interval = Interval::OneMinute;
+    let start = 1_735_689_600_000_i64;
+    let mut previous = 96_420.0;
+    (0..180)
+        .map(|index| {
+            let wave = (index as f64 * 0.19).sin() * 95.0 + (index as f64 * 0.047).cos() * 155.0;
+            let open = previous;
+            let close = open + wave;
+            let high = open.max(close) + 22.0 + (index % 7) as f64 * 4.0;
+            let low = open.min(close) - 18.0 - (index % 5) as f64 * 5.0;
+            previous = close;
+            let open_time_ms = start + index as i64 * interval.duration_ms();
+            MarketCandle {
+                open_time_ms,
+                close_time_ms: open_time_ms + interval.duration_ms() - 1,
+                open,
+                high,
+                low,
+                close,
+                volume: 8.0 + ((index * 17) % 53) as f64 * 1.7,
+            }
+        })
+        .collect()
+}
+
+fn start_feed_worker(
+    mut commands: mpsc::UnboundedReceiver<FeedCommand>,
+    output: std_mpsc::Sender<FeedOutput>,
+    wake: rune::Waker,
+) {
+    thread::Builder::new()
+        .name("candela-rune-market-feed".to_owned())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("create Tokio runtime");
+            runtime.block_on(async move {
+                let mut active: Option<(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>)> =
+                    None;
+                while let Some(command) = commands.recv().await {
+                    if let Some((feed, forward)) = active.take() {
+                        feed.abort();
+                        forward.abort();
+                    }
+                    let (event_sender, mut event_receiver) = mpsc::unbounded_channel();
+                    let feed = tokio::spawn(run_market_feed(
+                        command.symbol,
+                        command.interval,
+                        event_sender,
+                    ));
+                    let output = output.clone();
+                    let wake = wake.clone();
+                    let generation = command.generation;
+                    let forward = tokio::spawn(async move {
+                        while let Some(event) = event_receiver.recv().await {
+                            if output.send(FeedOutput { generation, event }).is_err() {
+                                break;
+                            }
+                            wake();
+                        }
+                    });
+                    active = Some((feed, forward));
+                }
+                if let Some((feed, forward)) = active {
+                    feed.abort();
+                    forward.abort();
+                }
+            });
+        })
+        .expect("spawn Rune market feed worker");
+}
+
+fn setup(state: &mut State, wake: rune::Waker) {
+    // Keep snapshots deterministic and network-free for CI and Rune headless tooling.
+    if rune::is_headless() {
+        return;
+    }
+    let (command_sender, command_receiver) = mpsc::unbounded_channel();
+    let (event_sender, event_receiver) = std_mpsc::channel();
+    start_feed_worker(command_receiver, event_sender, wake);
+    state.commands = Some(command_sender);
+    state.events = Some(event_receiver);
+    request_market(state);
+}
+
+fn request_market(state: &mut State) {
+    state.generation = state.generation.wrapping_add(1);
+    state.candles.clear();
+    state.status = format!("Loading {} | {}", state.symbol, state.interval);
+    if let Some(commands) = &state.commands {
+        let _ = commands.send(FeedCommand {
+            generation: state.generation,
+            symbol: state.symbol.clone(),
+            interval: state.interval,
+        });
+    }
+}
+
+fn poll(state: &mut State, _elapsed: f64, tx: &mut Tx) -> bool {
+    let Some(events) = &state.events else {
+        return false;
+    };
+    let mut changed = false;
+    while let Ok(output) = events.try_recv() {
+        if output.generation != state.generation {
+            continue;
+        }
+        match output.event {
+            MarketEvent::Historical(candles) => {
+                merge_history(&mut state.candles, candles);
+                state.status = format!("{} candles | history loaded", state.candles.len());
+                changed = true;
+            }
+            MarketEvent::Update(candle) => {
+                if let Some(last) = state.candles.last_mut() {
+                    if last.open_time_ms == candle.open_time_ms {
+                        *last = candle;
+                    } else if candle.open_time_ms > last.open_time_ms {
+                        state.candles.push(candle);
+                    }
+                } else {
+                    state.candles.push(candle);
+                }
+                if state.candles.len() > 500 {
+                    state.candles.remove(0);
+                }
+                state.status = format!("LIVE | {} candles", state.candles.len());
+                changed = true;
+            }
+            MarketEvent::Status(status) | MarketEvent::Error(status) => {
+                state.status = status;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        tx.instant();
+    }
+    changed
+}
+
+fn to_color(color: RenderColor) -> Color {
+    Color {
+        r: f32::from(color.red) / 255.0,
+        g: f32::from(color.green) / 255.0,
+        b: f32::from(color.blue) / 255.0,
+        a: f32::from(color.alpha) / 255.0,
+    }
+}
+
+fn chart_shape(candles: &[MarketCandle], interval: Interval) -> Shape {
+    let background = Color {
+        r: 0.035,
+        g: 0.047,
+        b: 0.063,
+        a: 1.0,
+    };
+    let grid_color = Color {
+        r: 0.13,
+        g: 0.16,
+        b: 0.20,
+        a: 1.0,
+    };
+    let mut shape = Shape::new().fill(
+        vec![
+            [0.0, 0.0],
+            [CHART_WIDTH, 0.0],
+            [CHART_WIDTH, CHART_HEIGHT],
+            [0.0, CHART_HEIGHT],
+        ],
+        background,
+    );
+    if candles.is_empty() {
+        return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
+    }
+
+    let mut model = ChartModel::new();
+    model
+        .add_series(CandlestickSeries::new(CANDLE_SERIES))
+        .expect("add candle series");
+    model
+        .add_histogram_series(HistogramSeries::new(VOLUME_SERIES))
+        .expect("add volume series");
+    let points = candles
+        .iter()
+        .filter_map(|candle| candle.to_chart_points(interval))
+        .collect::<Vec<_>>();
+    let (candle_points, volume_points): (Vec<_>, Vec<_>) = points.into_iter().unzip();
+    if model
+        .replace_paired_points(CANDLE_SERIES, candle_points, VOLUME_SERIES, volume_points)
+        .is_err()
+    {
+        return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
+    }
+
+    let layout = ChartLayout::compute(CHART_WIDTH as f64, CHART_HEIGHT as f64);
+    if !layout.is_valid() {
+        return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
+    }
+    let _ = model.fit_content(candles.len(), layout.plot_width());
+    if let Some(visible) = model
+        .horizontal_viewport()
+        .visible_range(candles.len().checked_sub(1), layout.plot_width())
+    {
+        let _ = update_model_auto_ranges(&mut model, visible);
+    }
+    let Ok(scene) = ChartScene::from_model(
+        &model,
+        CANDLE_SERIES,
+        VOLUME_SERIES,
+        ChartSceneConfig {
+            screen_width: CHART_WIDTH as f64,
+            screen_height: CHART_HEIGHT as f64,
+            ..ChartSceneConfig::default()
+        },
+    ) else {
+        return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
+    };
+    let series = scene.build_series_layer(&layout);
+    let overlay = scene.build_overlay_layer(&layout);
+
+    for line in &overlay.grid_lines {
+        shape = shape.line(
+            [line.start_x, line.start_y],
+            [line.end_x, line.end_y],
+            line.width.max(0.5),
+            LineCap::Butt,
+            grid_color,
+        );
+    }
+    for candle in &series.candles {
+        let color = to_color(candle.color);
+        shape = shape.line(
+            [candle.center_x, candle.high_y],
+            [candle.center_x, candle.low_y],
+            candle.wick_width.max(1.0),
+            LineCap::Butt,
+            color,
+        );
+        let left = candle.center_x - candle.body_width.max(1.0) * 0.5;
+        let right = candle.center_x + candle.body_width.max(1.0) * 0.5;
+        let top = candle.open_y.min(candle.close_y);
+        let bottom = candle.open_y.max(candle.close_y).max(top + 1.0);
+        shape = shape.fill(
+            vec![[left, top], [right, top], [right, bottom], [left, bottom]],
+            color,
+        );
+    }
+    for bar in &series.volume_bars {
+        shape = shape.line(
+            [bar.center_x, bar.base_y],
+            [bar.center_x, bar.base_y - bar.height],
+            3.0,
+            LineCap::Butt,
+            to_color(bar.color),
+        );
+    }
+    for divider in &overlay.dividers {
+        shape = shape.line(
+            [divider.start_x, divider.start_y],
+            [divider.end_x, divider.end_y],
+            divider.width.max(0.5),
+            LineCap::Butt,
+            grid_color,
+        );
+    }
+    shape.view_box(CHART_WIDTH, CHART_HEIGHT)
+}
+
+fn select_symbol(state: &mut State, symbol: &'static str) {
+    if state.symbol != symbol {
+        state.symbol = symbol.to_owned();
+        request_market(state);
+    }
+}
+
+fn select_interval(state: &mut State, interval: Interval) {
+    if state.interval != interval {
+        state.interval = interval;
+        request_market(state);
+    }
+}
+
+fn sidebar_width_after_drag(start: f32, dx: f32) -> f32 {
+    (start - dx).clamp(40.0, 320.0)
+}
+
+fn view(state: &State, _: &mut Cx<State>) -> El {
+    let bg = Color {
+        r: 0.025,
+        g: 0.033,
+        b: 0.047,
+        a: 1.0,
+    };
+    let panel = Color {
+        r: 0.055,
+        g: 0.068,
+        b: 0.087,
+        a: 1.0,
+    };
+    let fg = Color {
+        r: 0.88,
+        g: 0.91,
+        b: 0.95,
+        a: 1.0,
+    };
+    let muted = Color {
+        r: 0.48,
+        g: 0.55,
+        b: 0.64,
+        a: 1.0,
+    };
+    let accent = Color {
+        r: 0.27,
+        g: 0.72,
+        b: 0.58,
+        a: 1.0,
+    };
+
+    let mut symbols = row().gap(6.0);
+    for symbol in SYMBOLS {
+        let active = state.symbol == symbol;
+        let button = el()
+            .key(format!("symbol-{symbol}"))
+            .h(30.0)
+            .px(10.0)
+            .center()
+            .radius(6.0)
+            .fill(if active { accent } else { panel })
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |state: &mut State| select_symbol(state, symbol))
+            .child(text(symbol).color(if active { bg } else { fg }));
+        symbols = symbols.child(button);
+    }
+
+    let mut intervals = row().gap(4.0);
+    for interval in Interval::ALL {
+        let label = interval.as_str();
+        let active = state.interval == interval;
+        let button = el()
+            .key(format!("interval-{label}"))
+            .h(28.0)
+            .px(8.0)
+            .center()
+            .radius(5.0)
+            .fill(if active { accent } else { panel })
+            .cursor(rune::Cursor::Pointer)
+            .on_press(move |state: &mut State| select_interval(state, interval))
+            .child(text(label).color(if active { bg } else { fg }));
+        intervals = intervals.child(button);
+    }
+
+    let header = row()
+        .h(58.0)
+        .px(18.0)
+        .gap(18.0)
+        .center_y()
+        .fill(panel)
+        .child(text("CANDELA").color(fg))
+        .child(text("MARKETS").color(muted))
+        .child(symbols)
+        .child(intervals);
+    let latest = state.candles.last().map(|c| c.close).unwrap_or_default();
+    let change = state
+        .candles
+        .last()
+        .map(|c| c.close - c.open)
+        .unwrap_or_default();
+    let market_header = row()
+        .h(54.0)
+        .px(20.0)
+        .gap(12.0)
+        .center_y()
+        .child(text(format!("{} / {}", state.symbol, state.interval)).color(fg))
+        .child(text(format!("${latest:,.2}")).color(if change >= 0.0 {
+            accent
+        } else {
+            Color {
+                r: 0.91,
+                g: 0.34,
+                b: 0.37,
+                a: 1.0,
+            }
+        }))
+        .child(text(state.status.clone()).color(muted));
+    let chart = canvas(chart_shape(&state.candles, state.interval))
+        .key("candela-chart")
+        .w_full()
+        .grow(1.0)
+        .fill(bg);
+    let chart_area = col().grow(1.0).min_h(0.0).child(market_header).child(chart);
+
+    let grip = el()
+        .key("sidebar-resize")
+        .w(6.0)
+        .h_full()
+        .fill(panel)
+        .cursor(rune::Cursor::ResizeEw)
+        .on_drag(|state: &mut State, drag, _| match drag.phase {
+            Phase::Down => state.sidebar_drag_start = state.sidebar_width,
+            Phase::Move => {
+                state.sidebar_width = sidebar_width_after_drag(state.sidebar_drag_start, drag.dx)
+            }
+            Phase::Up => {
+                state.sidebar_width = sidebar_width_after_drag(state.sidebar_drag_start, drag.dx);
+            }
+        });
+    let sidebar = col()
+        .w(state.sidebar_width)
+        .gap(10.0)
+        .padding(8.0)
+        .fill(panel)
+        .child(text("WATCH").color(muted))
+        .child(text("BTC").color(fg))
+        .child(text("ETH").color(fg))
+        .child(text("SOL").color(fg))
+        .child(text("Rune").color(muted));
+
+    col()
+        .key("root")
+        .w_full()
+        .h_full()
+        .gap(1.0)
+        .fill(bg)
+        .child(header)
+        .child(
+            row()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(1.0)
+                .child(chart_area)
+                .child(grip)
+                .child(sidebar),
+        )
+}
+
+fn main() {
+    rune::run(AppSpec::<State> {
+        setup: Some(setup),
+        poll: Some(poll),
+        ..AppSpec::new("Candela - Rune", (1440.0, 900.0), State::default, view)
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn renders_a_populated_market_chart_headlessly() {
+        let mut runtime =
+            Runtime::new(State::default(), view, (1440.0, 900.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        assert!(runtime.find("candela-chart").is_some());
+        assert!(runtime.find("symbol-BTCUSDT").is_some());
+        assert!(runtime.find("interval-1m").is_some());
+        assert!(runtime.find("sidebar-resize").is_some());
+    }
+
+    #[test]
+    fn switching_markets_invalidates_previous_feed_events() {
+        let mut state = State::default();
+        let generation = state.generation;
+        select_symbol(&mut state, "ETHUSDT");
+        assert_eq!(state.symbol, "ETHUSDT");
+        assert_eq!(state.generation, generation + 1);
+        assert!(state.candles.is_empty());
+        select_interval(&mut state, Interval::FiveMinutes);
+        assert_eq!(state.interval, Interval::FiveMinutes);
+        assert_eq!(state.generation, generation + 2);
+    }
+
+    #[test]
+    fn sidebar_resizing_respects_the_forty_pixel_minimum() {
+        assert_eq!(sidebar_width_after_drag(64.0, 80.0), 40.0);
+        assert_eq!(sidebar_width_after_drag(64.0, -400.0), 320.0);
+    }
+}
