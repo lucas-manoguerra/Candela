@@ -1,0 +1,17 @@
+[package]
+name = "candela-iced-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "candela-iced-example"
+path = "src/main.rs"
+
+[dependencies]
+candela-chart = { path = "../.." }
+candela-example-support = { path = "../support" }
+futures-util = "0.3"
+iced = { version = "0.14", features = ["canvas", "tokio"] }
+tokio = { version = "1", features = ["rt", "sync"] }
