@@ -17,15 +17,13 @@ use candela_chart::{
 use candela_example_support::{
     Interval, MarketCandle, MarketEvent, merge_history, run_market_feed,
 };
-use rune::{AppSpec, Color, Cx, El, LineCap, Phase, Shape, Tx, canvas, col, el, row, text};
+use rune::{AppSpec, Color, Cx, El, LineCap, Phase, Shape, Tx, canvas_with, col, el, row, text};
 use tokio::sync::mpsc;
 
 const SYMBOLS: [&str; 5] = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
 const CANDLE_SERIES: SeriesId = SeriesId::new(1);
 const VOLUME_SERIES: SeriesId = SeriesId::new(2);
 const VOLUME_SCALE: PriceScaleId = PriceScaleId::new(2);
-const CHART_WIDTH: f32 = 1120.0;
-const CHART_HEIGHT: f32 = 620.0;
 
 #[derive(Debug)]
 struct FeedCommand {
@@ -259,7 +257,17 @@ fn build_chart_model(candles: &[MarketCandle], interval: Interval) -> ChartModel
     model
 }
 
-fn chart_shape(candles: &[MarketCandle], interval: Interval) -> Shape {
+fn chart_shape(candles: &[MarketCandle], interval: Interval, size: [f32; 2]) -> Shape {
+    let width = if size[0].is_finite() {
+        size[0].max(1.0)
+    } else {
+        1.0
+    };
+    let height = if size[1].is_finite() {
+        size[1].max(1.0)
+    } else {
+        1.0
+    };
     let background = Color {
         r: 0.035,
         g: 0.047,
@@ -273,23 +281,18 @@ fn chart_shape(candles: &[MarketCandle], interval: Interval) -> Shape {
         a: 1.0,
     };
     let mut shape = Shape::new().fill(
-        vec![
-            [0.0, 0.0],
-            [CHART_WIDTH, 0.0],
-            [CHART_WIDTH, CHART_HEIGHT],
-            [0.0, CHART_HEIGHT],
-        ],
+        vec![[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]],
         background,
     );
     if candles.is_empty() {
-        return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
+        return shape.view_box(width, height);
     }
 
     let mut model = build_chart_model(candles, interval);
 
-    let layout = ChartLayout::compute(CHART_WIDTH as f64, CHART_HEIGHT as f64);
+    let layout = ChartLayout::compute(f64::from(width), f64::from(height));
     if !layout.is_valid() {
-        return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
+        return shape.view_box(width, height);
     }
     let _ = model.fit_content(candles.len(), layout.plot_width());
     if let Some(visible) = model
@@ -303,12 +306,12 @@ fn chart_shape(candles: &[MarketCandle], interval: Interval) -> Shape {
         CANDLE_SERIES,
         VOLUME_SERIES,
         ChartSceneConfig {
-            screen_width: CHART_WIDTH as f64,
-            screen_height: CHART_HEIGHT as f64,
+            screen_width: f64::from(width),
+            screen_height: f64::from(height),
             ..ChartSceneConfig::default()
         },
     ) else {
-        return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
+        return shape.view_box(width, height);
     };
     let series = scene.build_series_layer(&layout);
     let overlay = scene.build_overlay_layer(&layout);
@@ -357,7 +360,7 @@ fn chart_shape(candles: &[MarketCandle], interval: Interval) -> Shape {
             grid_color,
         );
     }
-    shape.view_box(CHART_WIDTH, CHART_HEIGHT)
+    shape.view_box(width, height)
 }
 
 fn select_symbol(state: &mut State, symbol: &'static str) {
@@ -480,7 +483,9 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             ),
         )
         .child(text(state.status.clone()).color(muted));
-    let chart = canvas(chart_shape(&state.candles, state.interval))
+    let chart_candles = state.candles.clone();
+    let chart_interval = state.interval;
+    let chart = canvas_with(move |size, _scale| chart_shape(&chart_candles, chart_interval, size))
         .key("candela-chart")
         .w_full()
         .grow(1.0)
@@ -567,7 +572,7 @@ mod tests {
     fn volume_scale_does_not_flatten_candlestick_autoscale() {
         let candles = demo_market_data();
         let mut model = build_chart_model(&candles, Interval::OneMinute);
-        let layout = ChartLayout::compute(CHART_WIDTH as f64, CHART_HEIGHT as f64);
+        let layout = ChartLayout::compute(1120.0, 620.0);
         assert!(model.fit_content(candles.len(), layout.plot_width()));
         let visible = model
             .horizontal_viewport()
