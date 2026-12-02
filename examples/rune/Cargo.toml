@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "candela-rune-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Native Rune desktop trading chart example for Candela"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lucas-manoguerra/Candela"
+
+[[bin]]
+name = "candela-rune-example"
+path = "src/main.rs"
+
+[dependencies]
+candela-chart = { path = "../.." }
+candela-example-support = { path = "../support" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "png", "svg", "wayland-csd-title", "x11"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
+
+
+# Rune is pinned to one immutable development revision. Its UI stack requires these upstream
+# fixes to be applied in the consuming workspace as well as in Rune's own workspace.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }

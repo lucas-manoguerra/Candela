@@ -32,8 +32,8 @@ The reusable transport and market-data types live in `support/`; toolkit project
 | GTK4 | [`gtk4/`](gtk4/) | `cargo run --manifest-path examples/gtk4/Cargo.toml` (Linux) |
 | Relm4 | [`relm4/`](relm4/) | `cargo run --manifest-path examples/relm4/Cargo.toml` (Linux) |
 | Slint | [`slint/`](slint/) | `cargo run --manifest-path examples/slint/Cargo.toml` |
-| Dioxus Desktop | planned | — |
-| Rune (Anomaly / OpenCode) | planned | — |
+| Dioxus Desktop | planned | - |
+| Rune (Anomaly) | [`rune/`](rune/) | `cargo run --manifest-path examples/rune/Cargo.toml` |
 
 From a clean machine with Rust installed, run and launch the egui project without cloning the repository:
 
@@ -53,6 +53,7 @@ Local commands build and launch directly from the checkout. Each remote one-line
 - egui/eframe: no toolkit-specific system packages on supported desktop targets; a working graphics stack is required.
 - GTK4 and Relm4: native GTK 4 development/runtime libraries are required (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-4-dev`). Both examples are initially supported on Linux.
 - Slint: native desktop backend for Windows, macOS, and Linux. Debian/Ubuntu build dependencies: `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libfontconfig1-dev`.
+- Rune: native GPU-rendered UI; see [rune/README.md](rune/README.md) for its pinned upstream revision and platform prerequisites. Headless snapshots use deterministic data and do not need a display server.
 - Other toolkits: see each project's README for platform-specific prerequisites and MSRV.
 
 ## Binance endpoints

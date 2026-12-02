@@ -95,6 +95,14 @@ assert_eq!(series_layer.candles.len(), 2);
 
 The complete executable example is in [examples/native_model_scene.rs](examples/native_model_scene.rs).
 
+## GUI examples
+
+The `examples/` workspace contains native trading-chart integrations built on a shared Binance market-data support crate:
+
+- [egui](examples/egui) | [iced](examples/iced) | [GTK4](examples/gtk4) | [Relm4](examples/relm4) | [Slint](examples/slint) | [Rune](examples/rune).
+
+Rune is the native GPU-rendered UI framework from [anomalyco/rune](https://github.com/anomalyco/rune). Its example is pinned to an immutable upstream development revision and supports deterministic headless previews.
+
 ## Architecture
 
 Candela keeps chart semantics independent from a GUI toolkit or graphics backend.
