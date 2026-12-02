@@ -1,4 +1,4 @@
-﻿name: CI
+name: CI
 
 on:
   push:
@@ -21,9 +21,6 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo generate-lockfile
-      # Slint 1.16's fontique 0.8 API is incompatible with yeslogic-fontconfig-sys 6.0.2.
-      - name: Pin fontconfig bindings for Slint compatibility
-        run: cargo update -p yeslogic-fontconfig-sys --precise 6.0.1
       - uses: actions/upload-artifact@v4
         with:
           name: candela-rune-cargo-lock
