@@ -5,6 +5,7 @@ use std::{
 
 use candela_chart::{
     ChartModel, ChartScene, ChartSceneConfig, RenderColor,
+    autoscale::update_model_auto_ranges,
     histogram::HistogramSeries,
     interaction::{
         InteractionEvent, Modifiers, PointerButton, PointerDownEvent, PointerDragEvent,
@@ -495,12 +496,8 @@ fn draw_chart(context: &cairo::Context, width: i32, height: i32, state: &mut Cha
     }
     let mut candles = Vec::with_capacity(state.candles.len());
     let mut volumes = Vec::with_capacity(state.candles.len());
-    let mut min_price = f64::INFINITY;
-    let mut max_price = f64::NEG_INFINITY;
     for candle in &state.candles {
         if let Some((ohlc, volume)) = candle.to_chart_points(state.interval) {
-            min_price = min_price.min(candle.low);
-            max_price = max_price.max(candle.high);
             candles.push(ohlc);
             volumes.push(volume);
         }
@@ -524,13 +521,13 @@ fn draw_chart(context: &cairo::Context, width: i32, height: i32, state: &mut Cha
         let _ = state.model.fit_content(count, layout.plot_width());
         state.needs_fit_content = false;
     }
-    let padding = ((max_price - min_price).abs() * 0.04)
-        .max(max_price.abs() * 0.0005)
-        .max(0.000001);
-    state
+    if let Some(visible_range) = state
         .model
-        .vertical_viewport_mut()
-        .update_auto_range(min_price - padding, max_price + padding);
+        .horizontal_viewport()
+        .visible_range(count.checked_sub(1), layout.plot_width())
+    {
+        let _ = update_model_auto_ranges(&mut state.model, visible_range);
+    }
     let Ok(scene) = ChartScene::from_model(
         &state.model,
         CANDLE_SERIES,
