@@ -347,10 +347,7 @@ fn install_scroll(area: &DrawingArea, chart: Rc<RefCell<ChartState>>) {
     let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
     let scroll_area = area.clone();
     scroll.connect_scroll(move |controller, dx, dy| {
-        let Some((x, y)) = controller
-            .current_event()
-            .and_then(|event| event.position())
-        else {
+        let Some((x, y)) = event_position_in_widget(controller.upcast_ref()) else {
             return glib::Propagation::Proceed;
         };
         let layout = ChartLayout::compute(
@@ -378,6 +375,16 @@ fn install_scroll(area: &DrawingArea, chart: Rc<RefCell<ChartState>>) {
         glib::Propagation::Stop
     });
     area.add_controller(scroll);
+}
+
+fn event_position_in_widget(controller: &gtk4::EventController) -> Option<(f64, f64)> {
+    // GDK event positions are relative to the native surface, while the drawing
+    // area's ChartLayout and interaction controller use widget-local coordinates.
+    let widget = controller.widget()?;
+    let root = widget.root()?;
+    let (x, y) = controller.current_event()?.position()?;
+    let point = root.compute_point(&widget, &gtk4::graphene::Point::new(x as f32, y as f32))?;
+    Some((f64::from(point.x()), f64::from(point.y())))
 }
 
 fn dispatch_interaction(
