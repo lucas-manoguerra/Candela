@@ -1,0 +1,22 @@
+[package]
+name = "candela-slint-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+description = "Native Slint desktop trading chart example for Candela"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/lucas-manoguerra/Candela"
+
+[[bin]]
+name = "candela-slint-example"
+path = "src/main.rs"
+
+[dependencies]
+candela-chart = { version = "0.1.0", path = "../.." }
+candela-example-support = { version = "0.1.0", path = "../support" }
+slint = { version = "=1.16.1" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[build-dependencies]
+slint-build = "=1.16.1"

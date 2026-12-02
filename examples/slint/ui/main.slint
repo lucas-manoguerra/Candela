@@ -1,0 +1,130 @@
+import { ComboBox } from "std-widgets.slint";
+
+export struct ChartLabel {
+    text: string,
+    x: length,
+    y: length,
+    width: length,
+    color: color,
+    right_aligned: bool,
+}
+
+export component MainWindow inherits Window {
+    title: "Candela Slint trading chart";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 480px;
+    min-height: 320px;
+    background: #0b1220;
+
+    in property <image> chart-image;
+    in property <[ChartLabel]> chart-labels: [];
+    in property <string> status-text: "Connecting to Binance...";
+    out property <length> chart-width: chart-panel.width;
+    out property <length> chart-height: chart-panel.height;
+
+    callback select-symbol(string);
+    callback select-timeframe(string);
+    callback pointer-pressed(float, float, bool);
+    callback pointer-moved(float, float);
+    callback pointer-released(float, float, bool);
+    callback pointer-scrolled(float, float, float, float);
+
+    property <length> sidebar-width: 64px;
+    property <length> drag-start-width: 64px;
+
+    VerticalLayout {
+        spacing: 0px;
+        Rectangle {
+            height: 46px;
+            background: #111b2b;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                Text { text: "CANDELA"; color: #e5edf8; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                Rectangle { width: 1px; height: 22px; background: #334155; }
+                Text { text: "Symbol"; color: #94a3b8; font-size: 11px; vertical-alignment: center; }
+                ComboBox {
+                    width: 120px;
+                    model: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
+                    current-value: "BTCUSDT";
+                    selected(value) => { root.select-symbol(value); }
+                }
+                Text { text: "Timeframe"; color: #94a3b8; font-size: 11px; vertical-alignment: center; }
+                ComboBox {
+                    width: 86px;
+                    model: ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w"];
+                    current-value: "1m";
+                    selected(value) => { root.select-timeframe(value); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: root.status-text; color: #94a3b8; font-size: 11px; vertical-alignment: center; }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            HorizontalLayout {
+                spacing: 0px;
+                chart-panel := Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    background: #0c1422;
+                    Image { source: root.chart-image; width: 100%; height: 100%; image-fit: fill; }
+                    for label in root.chart-labels: Text {
+                        x: label.right_aligned ? label.x - label.width : label.x - label.width / 2;
+                        y: label.y - 7px;
+                        width: label.width;
+                        height: 14px;
+                        text: label.text;
+                        color: label.color;
+                        font-size: 10px;
+                        horizontal-alignment: label.right_aligned ? right : center;
+                        vertical-alignment: center;
+                    }
+                    touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down) {
+                                root.pointer-pressed(touch.mouse-x / 1px, touch.mouse-y / 1px, event.button == PointerEventButton.left);
+                            } else if (event.kind == PointerEventKind.up) {
+                                root.pointer-released(touch.mouse-x / 1px, touch.mouse-y / 1px, event.button == PointerEventButton.left);
+                            } else if (event.kind == PointerEventKind.move) {
+                                root.pointer-moved(touch.mouse-x / 1px, touch.mouse-y / 1px);
+                            }
+                        }
+                        scroll-event(event) => {
+                            root.pointer-scrolled(touch.mouse-x / 1px, touch.mouse-y / 1px, event.delta-x / 1px, event.delta-y / 1px);
+                            return accept;
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 7px;
+                    background: resize-touch.has-hover || resize-touch.pressed ? #52647d : #26364d;
+                    resize-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: ew-resize;
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                root.drag-start-width = root.sidebar-width;
+                            }
+                        }
+                        moved => {
+                            if (resize-touch.pressed) {
+                                root.sidebar-width = min(root.width - 120px, max(40px, root.drag-start-width - (resize-touch.mouse-x - resize-touch.pressed-x)));
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    preferred-width: root.sidebar-width;
+                    min-width: 40px;
+                    background: #111b2b;
+                }
+            }
+        }
+    }
+}

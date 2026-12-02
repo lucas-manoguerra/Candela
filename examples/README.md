@@ -1,6 +1,6 @@
 # UI toolkit examples
 
-These standalone applications demonstrate the same Candela trading-chart workflow in different Rust UI ecosystems. The core crate stays renderer- and GUI-independent; each host draws Candela's renderer-neutral scene using its native drawing API.
+These standalone applications demonstrate the same Candela trading-chart workflow in different Rust UI ecosystems. The core crate stays renderer- and GUI-independent; each host presents Candela's renderer-neutral scene through its native drawing or image API.
 
 ## Core-only example
 
@@ -31,7 +31,7 @@ The reusable transport and market-data types live in `support/`; toolkit project
 | iced | [`iced/`](iced/) | `cargo run --manifest-path examples/iced/Cargo.toml` |
 | GTK4 | [`gtk4/`](gtk4/) | `cargo run --manifest-path examples/gtk4/Cargo.toml` (Linux) |
 | Relm4 | [`relm4/`](relm4/) | `cargo run --manifest-path examples/relm4/Cargo.toml` (Linux) |
-| Slint | planned | — |
+| Slint | [`slint/`](slint/) | `cargo run --manifest-path examples/slint/Cargo.toml` |
 | Dioxus Desktop | planned | — |
 | Rune (Anomaly / OpenCode) | planned | — |
 
@@ -41,6 +41,8 @@ From a clean machine with Rust installed, run and launch the egui project withou
 - **PowerShell:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example; if ($LASTEXITCODE -eq 0) { candela-egui-example }`
 - **Linux (GTK4):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-gtk4-example && candela-gtk4-example`
 - **Linux (Relm4):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-relm4-example && candela-relm4-example`
+- **Slint:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-slint-example && candela-slint-example`
+- **PowerShell (Slint):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-slint-example; if ($LASTEXITCODE -eq 0) { candela-slint-example }`
 
 The Iced and Relm4 projects use the same pattern with the package and binary names `candela-iced-example` and `candela-relm4-example`.
 
@@ -50,6 +52,7 @@ Local commands build and launch directly from the checkout. Each remote one-line
 
 - egui/eframe: no toolkit-specific system packages on supported desktop targets; a working graphics stack is required.
 - GTK4 and Relm4: native GTK 4 development/runtime libraries are required (Debian/Ubuntu: `sudo apt install build-essential pkg-config libgtk-4-dev`). Both examples are initially supported on Linux.
+- Slint: native desktop backend for Windows, macOS, and Linux. Debian/Ubuntu build dependencies: `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libx11-dev libfontconfig1-dev`.
 - Other toolkits: see each project's README for platform-specific prerequisites and MSRV.
 
 ## Binance endpoints
