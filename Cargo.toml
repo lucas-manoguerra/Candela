@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "examples/support", "examples/egui", "examples/iced", "examples/gtk4", "examples/relm4", "examples/slint", "examples/rune"]
+members = [".", "examples/support", "examples/egui", "examples/iced", "examples/gtk4", "examples/relm4", "examples/slint"]
 default-members = ["."]
 resolver = "2"
 
@@ -40,17 +40,3 @@ harness = false
 
 [package.metadata.docs.rs]
 all-features = true
-
-
-# Rune is pinned to one immutable development revision. Its UI stack requires these upstream
-# fixes to be applied in the consuming workspace as well as in Rune's own workspace.
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "36b387414a99c902f072933474376ebf4ba710d3" }

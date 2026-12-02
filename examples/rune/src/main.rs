@@ -1,6 +1,6 @@
 //! Native Rune trading terminal backed by Candela's renderer-neutral chart scene.
-//! Run `cargo run -p candela-rune-example`; headless preview:
-//! `cargo run -p candela-rune-example -- --snap target/candela-rune.png`.
+//! Run `cargo run --manifest-path examples/rune/Cargo.toml`; headless preview:
+//! `cargo run --manifest-path examples/rune/Cargo.toml -- --snap target/candela-rune.png`.
 
 #![forbid(unsafe_code)]
 
@@ -11,6 +11,7 @@ use candela_chart::{
     autoscale::update_model_auto_ranges,
     histogram::HistogramSeries,
     layout::ChartLayout,
+    price_scale::{PriceScale, PriceScaleId},
     series::{CandlestickSeries, SeriesId},
 };
 use candela_example_support::{
@@ -22,6 +23,7 @@ use tokio::sync::mpsc;
 const SYMBOLS: [&str; 5] = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"];
 const CANDLE_SERIES: SeriesId = SeriesId::new(1);
 const VOLUME_SERIES: SeriesId = SeriesId::new(2);
+const VOLUME_SCALE: PriceScaleId = PriceScaleId::new(2);
 const CHART_WIDTH: f32 = 1120.0;
 const CHART_HEIGHT: f32 = 620.0;
 
@@ -44,6 +46,7 @@ struct State {
     candles: Vec<MarketCandle>,
     status: String,
     generation: u64,
+    replace_on_history: bool,
     commands: Option<mpsc::UnboundedSender<FeedCommand>>,
     events: Option<std_mpsc::Receiver<FeedOutput>>,
     sidebar_width: f32,
@@ -58,6 +61,7 @@ impl Default for State {
             candles: demo_market_data(),
             status: "Demo data | connecting to Binance".to_owned(),
             generation: 0,
+            replace_on_history: false,
             commands: None,
             events: None,
             sidebar_width: 64.0,
@@ -150,13 +154,21 @@ fn setup(state: &mut State, wake: rune::Waker) {
     start_feed_worker(command_receiver, event_sender, wake);
     state.commands = Some(command_sender);
     state.events = Some(event_receiver);
-    request_market(state);
+    state.generation = state.generation.wrapping_add(1);
+    state.replace_on_history = true;
+    state.status = "Demo data | connecting to Binance".to_owned();
+    send_feed_command(state);
 }
 
 fn request_market(state: &mut State) {
     state.generation = state.generation.wrapping_add(1);
     state.candles.clear();
+    state.replace_on_history = false;
     state.status = format!("Loading {} | {}", state.symbol, state.interval);
+    send_feed_command(state);
+}
+
+fn send_feed_command(state: &State) {
     if let Some(commands) = &state.commands {
         let _ = commands.send(FeedCommand {
             generation: state.generation,
@@ -177,6 +189,10 @@ fn poll(state: &mut State, _elapsed: f64, tx: &mut Tx) -> bool {
         }
         match output.event {
             MarketEvent::Historical(candles) => {
+                if state.replace_on_history {
+                    state.candles.clear();
+                    state.replace_on_history = false;
+                }
                 merge_history(&mut state.candles, candles);
                 state.status = format!("{} candles | history loaded", state.candles.len());
                 changed = true;
@@ -218,6 +234,31 @@ fn to_color(color: RenderColor) -> Color {
     }
 }
 
+fn build_chart_model(candles: &[MarketCandle], interval: Interval) -> ChartModel {
+    let mut model = ChartModel::new();
+    model
+        .add_series(CandlestickSeries::new(CANDLE_SERIES))
+        .expect("add candle series");
+    model
+        .add_histogram_series(HistogramSeries::new(VOLUME_SERIES))
+        .expect("add volume series");
+    model
+        .add_price_scale(PriceScale::new(VOLUME_SCALE))
+        .expect("add isolated volume scale");
+    model
+        .assign_series_to_scale(VOLUME_SERIES, VOLUME_SCALE)
+        .expect("assign volume scale");
+    let points = candles
+        .iter()
+        .filter_map(|candle| candle.to_chart_points(interval))
+        .collect::<Vec<_>>();
+    let (candle_points, volume_points): (Vec<_>, Vec<_>) = points.into_iter().unzip();
+    model
+        .replace_paired_points(CANDLE_SERIES, candle_points, VOLUME_SERIES, volume_points)
+        .expect("load chart data");
+    model
+}
+
 fn chart_shape(candles: &[MarketCandle], interval: Interval) -> Shape {
     let background = Color {
         r: 0.035,
@@ -244,24 +285,7 @@ fn chart_shape(candles: &[MarketCandle], interval: Interval) -> Shape {
         return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
     }
 
-    let mut model = ChartModel::new();
-    model
-        .add_series(CandlestickSeries::new(CANDLE_SERIES))
-        .expect("add candle series");
-    model
-        .add_histogram_series(HistogramSeries::new(VOLUME_SERIES))
-        .expect("add volume series");
-    let points = candles
-        .iter()
-        .filter_map(|candle| candle.to_chart_points(interval))
-        .collect::<Vec<_>>();
-    let (candle_points, volume_points): (Vec<_>, Vec<_>) = points.into_iter().unzip();
-    if model
-        .replace_paired_points(CANDLE_SERIES, candle_points, VOLUME_SERIES, volume_points)
-        .is_err()
-    {
-        return shape.view_box(CHART_WIDTH, CHART_HEIGHT);
-    }
+    let mut model = build_chart_model(candles, interval);
 
     let layout = ChartLayout::compute(CHART_WIDTH as f64, CHART_HEIGHT as f64);
     if !layout.is_valid() {
@@ -288,7 +312,6 @@ fn chart_shape(candles: &[MarketCandle], interval: Interval) -> Shape {
     };
     let series = scene.build_series_layer(&layout);
     let overlay = scene.build_overlay_layer(&layout);
-
     for line in &overlay.grid_lines {
         shape = shape.line(
             [line.start_x, line.start_y],
@@ -430,7 +453,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(text("MARKETS").color(muted))
         .child(symbols)
         .child(intervals);
-    let latest = state.candles.last().map(|c| c.close).unwrap_or_default();
+    let latest = state.candles.last().map(|c| c.close);
     let change = state
         .candles
         .last()
@@ -442,16 +465,20 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         .gap(12.0)
         .center_y()
         .child(text(format!("{} / {}", state.symbol, state.interval)).color(fg))
-        .child(text(format!("${latest:,.2}")).color(if change >= 0.0 {
-            accent
-        } else {
-            Color {
-                r: 0.91,
-                g: 0.34,
-                b: 0.37,
-                a: 1.0,
-            }
-        }))
+        .child(
+            text(latest.map_or_else(|| "-".to_owned(), |price| format!("${price:.2}"))).color(
+                if change >= 0.0 {
+                    accent
+                } else {
+                    Color {
+                        r: 0.91,
+                        g: 0.34,
+                        b: 0.37,
+                        a: 1.0,
+                    }
+                },
+            ),
+        )
         .child(text(state.status.clone()).color(muted));
     let chart = canvas(chart_shape(&state.candles, state.interval))
         .key("candela-chart")
@@ -472,19 +499,14 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                 state.sidebar_width = sidebar_width_after_drag(state.sidebar_drag_start, drag.dx)
             }
             Phase::Up => {
-                state.sidebar_width = sidebar_width_after_drag(state.sidebar_drag_start, drag.dx);
+                state.sidebar_width = if drag.cancelled() {
+                    state.sidebar_drag_start
+                } else {
+                    sidebar_width_after_drag(state.sidebar_drag_start, drag.dx)
+                };
             }
         });
-    let sidebar = col()
-        .w(state.sidebar_width)
-        .gap(10.0)
-        .padding(8.0)
-        .fill(panel)
-        .child(text("WATCH").color(muted))
-        .child(text("BTC").color(fg))
-        .child(text("ETH").color(fg))
-        .child(text("SOL").color(fg))
-        .child(text("Rune").color(muted));
+    let sidebar = col().w(state.sidebar_width).fill(panel);
 
     col()
         .key("root")
@@ -539,6 +561,22 @@ mod tests {
         select_interval(&mut state, Interval::FiveMinutes);
         assert_eq!(state.interval, Interval::FiveMinutes);
         assert_eq!(state.generation, generation + 2);
+    }
+
+    #[test]
+    fn volume_scale_does_not_flatten_candlestick_autoscale() {
+        let candles = demo_market_data();
+        let mut model = build_chart_model(&candles, Interval::OneMinute);
+        let layout = ChartLayout::compute(CHART_WIDTH as f64, CHART_HEIGHT as f64);
+        assert!(model.fit_content(candles.len(), layout.plot_width()));
+        let visible = model
+            .horizontal_viewport()
+            .visible_range(candles.len().checked_sub(1), layout.plot_width())
+            .expect("visible candle range");
+        update_model_auto_ranges(&mut model, visible).expect("autoscale chart");
+        let viewport = model.vertical_viewport_for_series(CANDLE_SERIES);
+        assert!(viewport.center() > 10_000.0);
+        assert!(viewport.range() < 10_000.0);
     }
 
     #[test]

@@ -21,6 +21,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-deny
       - run: cargo deny check
+      - run: cargo deny check
+        working-directory: examples/rune
 
   dependency-review:
     if: github.event_name == 'pull_request'

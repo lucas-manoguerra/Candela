@@ -7,35 +7,13 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  resolve-lock:
-    name: Resolve workspace lockfile
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo generate-lockfile
-      - uses: actions/upload-artifact@v4
-        with:
-          name: candela-rune-cargo-lock
-          path: Cargo.lock
-          if-no-files-found: error
-      - name: Commit generated lockfile to the dispatched branch
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.lock
-          if ! git diff --cached --quiet; then
-            git commit -m "Lock Rune dependency graph"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
-          fi
-
   formatting:
     name: Formatting
     runs-on: ubuntu-latest
@@ -45,17 +23,13 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path examples/rune/Cargo.toml -- --check
 
   lint:
-    needs: resolve-lock
     name: Clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
-        with:
-          name: candela-rune-cargo-lock
-          path: .
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -63,84 +37,66 @@ jobs:
       - name: Install native Linux UI dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo clippy --manifest-path examples/rune/Cargo.toml --all-targets --locked -- -D warnings
 
   test-linux:
-    needs: resolve-lock
     name: Tests (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
-        with:
-          name: candela-rune-cargo-lock
-          path: .
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
       - run: cargo test --workspace --all-features --locked
+      - run: cargo test --manifest-path examples/rune/Cargo.toml --locked
       - name: Render Rune example headlessly
-        run: cargo run --locked -p candela-rune-example -- --snap target/candela-rune.png
+        run: cargo run --manifest-path examples/rune/Cargo.toml --locked -- --snap target/candela-rune.png
 
   test-windows:
-    needs: resolve-lock
     name: Tests (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
-        with:
-          name: candela-rune-cargo-lock
-          path: .
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
+      - run: cargo test --manifest-path examples/rune/Cargo.toml --locked
 
   test-macos:
-    needs: resolve-lock
     name: Tests (macOS)
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
-        with:
-          name: candela-rune-cargo-lock
-          path: .
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
+      - run: cargo test --manifest-path examples/rune/Cargo.toml --locked
 
   msrv:
-    needs: resolve-lock
     name: Minimum supported Rust version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
-        with:
-          name: candela-rune-cargo-lock
-          path: .
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
-      - run: cargo check --workspace --exclude candela-rune-example --all-targets --all-features --locked
+      - run: cargo check --workspace --all-targets --all-features --locked
 
   docs:
-    needs: resolve-lock
     name: Documentation and package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
-        with:
-          name: candela-rune-cargo-lock
-          path: .
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev pkg-config
       - run: cargo doc --workspace --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo doc --manifest-path examples/rune/Cargo.toml --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
       - run: cargo package --locked

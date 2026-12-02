@@ -1,11 +1,11 @@
-﻿# Candela + Rune desktop example
+# Candela + Rune desktop example
 
 This example builds a native trading terminal with [Rune](https://github.com/anomalyco/rune), the GPU-rendered Rust UI framework. Candela remains the chart model and renderer-neutral scene source; Rune owns the native window, layout, controls, and GPU presentation.
 
 ## Run
 
 ```powershell
-cargo run -p candela-rune-example
+cargo run --manifest-path examples/rune/Cargo.toml
 ```
 
 The app starts with deterministic sample candles, then loads 500 candles and live kline updates from Binance. Use the symbol and timeframe controls to switch markets. Feed generations prevent late events from a previous selection from overwriting the active chart.
@@ -13,14 +13,14 @@ The app starts with deterministic sample candles, then loads 500 candles and liv
 ## Headless preview
 
 ```powershell
-cargo run -p candela-rune-example -- --snap target/candela-rune.png
+cargo run --manifest-path examples/rune/Cargo.toml -- --snap target/candela-rune.png
 ```
 
 Headless runs use deterministic sample data and do not require network access or a display server.
 
 ## Rune dependency pin
 
-Rune is pre-release. This example pins `anomalyco/rune` to revision `36b387414a99c902f072933474376ebf4ba710d3`; the root workspace mirrors Rune's required `[patch.crates-io]` entries at that same revision. When updating Rune, update the dependency and every patch together after checking the upstream `Cargo.toml`.
+Rune is pre-release. This example is an isolated nested workspace with its own `Cargo.lock`, and pins `anomalyco/rune` to revision `36b387414a99c902f072933474376ebf4ba710d3`. Its `[patch.crates-io]` entries stay in this manifest so Rune's fast-moving GPU and text dependencies do not perturb the other toolkit examples. When updating Rune, update the dependency and every patch together after checking the upstream `Cargo.toml`. The main Candela workspace keeps its Rust 1.88 MSRV; this pre-release example is tested on stable Rust.
 
 ## Platform prerequisites
 

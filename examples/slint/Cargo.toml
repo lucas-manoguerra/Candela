@@ -20,8 +20,3 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 
 [build-dependencies]
 slint-build = "=1.16.1"
-
-# Slint 1.16 / fontique 0.8 needs the pre-6.0.1 Fontconfig bindings.
-# Rune's newer fontique requires 6.0.1+, so keep the two compatible lines separate.
-[target.'cfg(target_os = "linux")'.dependencies]
-yeslogic-fontconfig-sys = "=6.0.0"
