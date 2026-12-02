@@ -1,5 +1,6 @@
 [workspace]
-members = ["."]
+members = [".", "examples/support", "examples/egui"]
+default-members = ["."]
 resolver = "2"
 
 [package]

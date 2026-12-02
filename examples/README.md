@@ -1,17 +1,53 @@
-# Examples
+# UI toolkit examples
 
-Examples demonstrate supported public workflows and should compile as part of normal workspace validation.
+These standalone applications demonstrate the same Candela trading-chart workflow in different Rust UI ecosystems. The core crate stays renderer- and GUI-independent; each host draws Candela's renderer-neutral scene using its native drawing API.
 
-Run the model-to-scene example:
+## Core-only example
 
-~~~bash
+The renderer-neutral model-to-scene walkthrough remains available from the root package:
+
+```bash
 cargo run --example native_model_scene
-~~~
+```
 
-Examples should:
+## Shared application contract
 
-- Use only public Candela APIs.
-- Prefer complete, realistic workflows over isolated implementation details.
-- Explain the host renderer boundary.
-- Avoid application-specific dependencies.
-- Be kept in sync with API changes.
+Every desktop example uses the same initial defaults and layout:
+
+- **Symbol:** `BTCUSDT`, with a selector for `BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `BNBUSDT`, and `XRPUSDT`.
+- **Timeframe:** `1m`, with `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `1d`, and `1w` options.
+- **Main area:** Candela candlestick chart with volume bars and price/time axes.
+- **Top toolbar:** symbol and timeframe selectors plus connection status.
+- **Right sidebar:** initially empty, at least 40 px wide.
+- **Market data:** 500 historical klines from Binance public REST, followed by public WebSocket kline updates. Recent history is merged after reconnects, filling gaps and de-duplicating timestamps. No API key is required.
+
+The reusable transport and market-data types live in `support/`; toolkit projects should not reimplement Binance parsing or reconnect behavior.
+
+## Available projects
+
+| Toolkit | Project | Local launch |
+| --- | --- | --- |
+| egui / eframe | [`egui/`](egui/) | `cargo run --manifest-path examples/egui/Cargo.toml` |
+| iced | planned | — |
+| GTK4 | planned | — |
+| Relm4 | planned | — |
+| Slint | planned | — |
+| Dioxus Desktop | planned | — |
+| Rune (Anomaly / OpenCode) | planned | — |
+
+From a clean machine with Rust installed, run and launch the egui project without cloning the repository:
+
+- **macOS / Linux:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example && candela-egui-example`
+- **PowerShell:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example; if ($LASTEXITCODE -eq 0) { candela-egui-example }`
+
+The local path above builds and launches directly from the checkout. The remote one-liner will become usable once this example branch is merged into the default branch.
+
+## Platform prerequisites
+
+- egui/eframe: no toolkit-specific system packages on supported desktop targets; a working graphics stack is required.
+- GTK4 and Relm4: native GTK 4 development/runtime libraries are required; exact installation steps will be documented with those projects.
+- Other toolkits: see each project's README for platform-specific prerequisites and MSRV.
+
+## Binance endpoints
+
+The support crate uses `https://data-api.binance.vision/api/v3/klines` for history and `wss://data-stream.binance.vision/ws/<symbol>@kline_<interval>` for live market data. Public market-data-only endpoints do not require an API key. This is market data only; examples do not connect to account or trading endpoints.
