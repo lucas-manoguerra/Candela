@@ -186,9 +186,22 @@ fn marker_margins_for_scale(
         if !matches_scale {
             continue;
         }
+        let timestamps = match model.series_by_id(series_id) {
+            Some(crate::ChartSeriesRef::Candlestick(series)) => series
+                .points()
+                .iter()
+                .map(|point| point.timestamp_ms())
+                .collect::<Vec<_>>(),
+            Some(crate::ChartSeriesRef::Histogram(series)) => series
+                .points()
+                .iter()
+                .map(|point| point.timestamp_ms())
+                .collect::<Vec<_>>(),
+            None => continue,
+        };
         if let Some((series_above, series_below)) = model
             .series_markers(series_id)
-            .and_then(|markers| markers.auto_scale_margins(bar_spacing))
+            .and_then(|markers| markers.auto_scale_margins_for_timestamps(bar_spacing, &timestamps))
         {
             above = above.max(series_above);
             below = below.max(series_below);

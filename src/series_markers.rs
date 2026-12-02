@@ -1,5 +1,7 @@
 //! Series marker data, validation, and marker-plugin configuration.
 
+use std::collections::BTreeSet;
+
 use crate::RenderColor;
 
 /// Built-in marker shapes supported by Lightweight Charts v5.3.0.
@@ -278,11 +280,15 @@ impl SeriesMarkers {
         self.options
     }
 
-    /// Calculates the upstream v5.3.0 pixel margins required by this collection.
+    /// Calculates pixel margins for markers whose timestamps exist in the owner series.
     ///
-    /// The returned tuple is above/below. Empty collections return None;
-    /// price-relative positions do not reserve bar-edge margins.
-    pub fn auto_scale_margins(&self, bar_spacing: f64) -> Option<(f64, f64)> {
+    /// The returned tuple is above/below. Stacked glyphs at the same timestamp are
+    /// measured by their cumulative rendered extent. Timestamps need not be sorted.
+    pub fn auto_scale_margins_for_timestamps(
+        &self,
+        bar_spacing: f64,
+        series_timestamps: &[i64],
+    ) -> Option<(f64, f64)> {
         if !self.options.auto_scale
             || self.markers.is_empty()
             || !bar_spacing.is_finite()
@@ -294,7 +300,7 @@ impl SeriesMarkers {
         let clamped_spacing = bar_spacing.clamp(12.0, 30.0);
         let odd = |value: f64| {
             let rounded = value.ceil();
-            if rounded % 2.0 == 0.0 {
+            if rounded.rem_euclid(2.0) == 0.0 {
                 rounded + 1.0
             } else {
                 rounded
@@ -302,7 +308,7 @@ impl SeriesMarkers {
         };
         let even = |value: f64| {
             let rounded = value.ceil();
-            if rounded % 2.0 == 0.0 {
+            if rounded.rem_euclid(2.0) == 0.0 {
                 rounded
             } else {
                 rounded + 1.0
@@ -310,30 +316,83 @@ impl SeriesMarkers {
         };
         let shape_margin = odd(clamped_spacing * 0.1).max(3.0);
         let marker_height = even(odd(clamped_spacing));
-        let margin = marker_height * 1.5 + shape_margin * 2.0;
+        let single_marker_margin = marker_height * 1.5 + shape_margin * 2.0;
+        let available_timestamps = series_timestamps.iter().copied().collect::<BTreeSet<_>>();
+        let mut ordered = self.markers.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|marker| marker.timestamp_ms());
 
-        let has_above = self
-            .markers
-            .iter()
-            .any(|marker| marker.position == SeriesMarkerPosition::AboveBar);
-        let has_below = self
-            .markers
-            .iter()
-            .any(|marker| marker.position == SeriesMarkerPosition::BelowBar);
-        let has_in_bar = self
-            .markers
-            .iter()
-            .any(|marker| marker.position == SeriesMarkerPosition::InBar);
-        let adjusted = |has_side: bool| {
-            if has_side {
-                margin
-            } else if has_in_bar {
-                (margin / 2.0).ceil()
-            } else {
-                0.0
+        let mut above = 0.0_f64;
+        let mut below = 0.0_f64;
+        let mut above_stack = shape_margin;
+        let mut below_stack = shape_margin;
+        let mut current_timestamp = None;
+        let mut has_in_bar = false;
+        let mut has_renderable_marker = false;
+
+        for marker in ordered {
+            if current_timestamp != Some(marker.timestamp_ms()) {
+                current_timestamp = Some(marker.timestamp_ms());
+                above_stack = shape_margin;
+                below_stack = shape_margin;
             }
-        };
-        Some((adjusted(has_above), adjusted(has_below)))
+            if !available_timestamps.contains(&marker.timestamp_ms())
+                || (marker.size() == 0.0 && marker.text().is_none_or(str::is_empty))
+            {
+                continue;
+            }
+            has_renderable_marker = true;
+            let base_size = marker_height * marker.size();
+            let coefficient = match marker.shape() {
+                SeriesMarkerShape::Circle => 0.8,
+                SeriesMarkerShape::Square => 0.7,
+                SeriesMarkerShape::ArrowUp | SeriesMarkerShape::ArrowDown => 1.0,
+            };
+            let glyph_size = if base_size == 0.0 {
+                0.0
+            } else {
+                odd(base_size.max(12.0) * coefficient)
+            };
+            let glyph_extent = (base_size + glyph_size) / 2.0;
+            match marker.position() {
+                SeriesMarkerPosition::AboveBar => {
+                    above = above.max(above_stack + glyph_extent);
+                    above_stack += base_size + shape_margin;
+                }
+                SeriesMarkerPosition::BelowBar => {
+                    below = below.max(below_stack + glyph_extent);
+                    below_stack += base_size + shape_margin;
+                }
+                SeriesMarkerPosition::InBar => has_in_bar = true,
+                SeriesMarkerPosition::AtPriceTop
+                | SeriesMarkerPosition::AtPriceBottom
+                | SeriesMarkerPosition::AtPriceMiddle => {}
+            }
+        }
+
+        if !has_renderable_marker {
+            return None;
+        }
+        if has_in_bar {
+            if above == 0.0 {
+                above = (single_marker_margin / 2.0).ceil();
+            }
+            if below == 0.0 {
+                below = (single_marker_margin / 2.0).ceil();
+            }
+        }
+        Some((above, below))
+    }
+
+    /// Calculates pixel margins using the timestamps referenced by this collection.
+    /// Prefer [`Self::auto_scale_margins_for_timestamps`] when the owner series is
+    /// available so orphaned markers do not reserve viewport space.
+    pub fn auto_scale_margins(&self, bar_spacing: f64) -> Option<(f64, f64)> {
+        let timestamps = self
+            .markers
+            .iter()
+            .map(SeriesMarker::timestamp_ms)
+            .collect::<Vec<_>>();
+        self.auto_scale_margins_for_timestamps(bar_spacing, &timestamps)
     }
     /// Replaces the shared options for this marker collection.
     pub fn set_options(&mut self, options: SeriesMarkersOptions) {
@@ -600,11 +659,11 @@ mod tests {
         );
         assert_eq!(
             collection(&[SeriesMarkerPosition::AboveBar]).auto_scale_margins(20.0),
-            Some((39.0, 0.0))
+            Some((23.5, 0.0))
         );
         assert_eq!(
             collection(&[SeriesMarkerPosition::BelowBar]).auto_scale_margins(20.0),
-            Some((0.0, 39.0))
+            Some((0.0, 23.5))
         );
         assert_eq!(
             collection(&[SeriesMarkerPosition::InBar]).auto_scale_margins(20.0),
@@ -617,7 +676,7 @@ mod tests {
                 SeriesMarkerPosition::AtPriceMiddle
             ])
             .auto_scale_margins(20.0),
-            Some((39.0, 39.0))
+            Some((23.5, 23.5))
         );
         assert_eq!(
             collection(&[SeriesMarkerPosition::AboveBar]).auto_scale_margins(0.0),
@@ -625,11 +684,44 @@ mod tests {
         );
         assert_eq!(
             collection(&[SeriesMarkerPosition::AboveBar]).auto_scale_margins(100.0),
-            Some((54.0, 0.0))
+            Some((32.5, 0.0))
         );
         assert_eq!(
             collection(&[SeriesMarkerPosition::InBar]).auto_scale_margins(12.0),
             Some((14.0, 14.0))
+        );
+    }
+
+    #[test]
+    fn autoscale_margins_reserve_cumulative_stacked_marker_extent() {
+        let mut markers = SeriesMarkers::new();
+        markers.set_markers((0..4).map(|_| marker(1, SeriesMarkerPosition::AboveBar).unwrap()));
+        assert_eq!(markers.auto_scale_margins(20.0), Some((98.5, 0.0)));
+    }
+
+    #[test]
+    fn autoscale_margins_ignore_markers_without_rendered_glyph_or_owner_data() {
+        let zero_size = marker(1, SeriesMarkerPosition::AboveBar)
+            .unwrap()
+            .with_size(0.0)
+            .unwrap();
+        let mut markers = SeriesMarkers::new();
+        markers.set_markers([zero_size.clone()]);
+        assert_eq!(markers.auto_scale_margins_for_timestamps(20.0, &[1]), None);
+
+        let visible = marker(1, SeriesMarkerPosition::AboveBar).unwrap();
+        markers.set_markers([visible]);
+        assert_eq!(markers.auto_scale_margins_for_timestamps(20.0, &[2]), None);
+        assert_eq!(
+            markers.auto_scale_margins_for_timestamps(20.0, &[1]),
+            Some((23.5, 0.0))
+        );
+
+        markers.set_markers([zero_size.with_text("entry")]);
+        assert!(
+            markers
+                .auto_scale_margins_for_timestamps(20.0, &[1])
+                .is_some()
         );
     }
 
