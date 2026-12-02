@@ -30,7 +30,7 @@ The reusable transport and market-data types live in `support/`; toolkit project
 | egui / eframe | [`egui/`](egui/) | `cargo run --manifest-path examples/egui/Cargo.toml` |
 | iced | [`iced/`](iced/) | `cargo run --manifest-path examples/iced/Cargo.toml` |
 | GTK4 | [`gtk4/`](gtk4/) | `cargo run --manifest-path examples/gtk4/Cargo.toml` (Linux) |
-| Relm4 | planned | — |
+| Relm4 | [`relm4/`](relm4/) | `cargo run --manifest-path examples/relm4/Cargo.toml` (Linux) |
 | Slint | planned | — |
 | Dioxus Desktop | planned | — |
 | Rune (Anomaly / OpenCode) | planned | — |
@@ -40,8 +40,9 @@ From a clean machine with Rust installed, run and launch the egui project withou
 - **macOS / Linux:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example && candela-egui-example`
 - **PowerShell:** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-egui-example; if ($LASTEXITCODE -eq 0) { candela-egui-example }`
 - **Linux (GTK4):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-gtk4-example && candela-gtk4-example`
+- **Linux (Relm4):** `cargo install --git https://github.com/lucas-manoguerra/Candela.git --locked candela-relm4-example && candela-relm4-example`
 
-The Iced project uses the same pattern with the package and binary name `candela-iced-example`.
+The Iced and Relm4 projects use the same pattern with the package and binary names `candela-iced-example` and `candela-relm4-example`.
 
 Local commands build and launch directly from the checkout. Each remote one-liner becomes usable after its corresponding example PR is merged into the default branch.
 

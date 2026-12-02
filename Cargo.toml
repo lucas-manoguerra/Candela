@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "examples/support", "examples/egui", "examples/iced", "examples/gtk4"]
+members = [".", "examples/support", "examples/egui", "examples/iced", "examples/gtk4", "examples/relm4"]
 default-members = ["."]
 resolver = "2"
 
