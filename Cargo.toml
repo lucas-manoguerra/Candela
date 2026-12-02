@@ -1,42 +1,4 @@
-[workspace]
-members = [".", "examples/support", "examples/egui", "examples/iced", "examples/gtk4"]
+﻿[workspace]
+members = [".", "examples/support", "examples/egui", "examples/iced", "examples/gtk4", "examples/relm4"]
 default-members = ["."]
 resolver = "2"
-
-[package]
-name = "candela-chart"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.88"
-description = "A native Rust charting library for financial and time-series data."
-readme = "README.md"
-license = "Apache-2.0"
-repository = "https://github.com/lucas-manoguerra/Candela"
-documentation = "https://docs.rs/candela-chart"
-keywords = ["chart", "financial", "trading", "time-series", "visualization"]
-categories = ["visualization", "finance"]
-include = ["src/**", "examples/**", "benches/**", "docs/**", "README.md", "LICENSE", "NOTICE", "CHANGELOG.md", "Cargo.toml"]
-
-[lib]
-name = "candela_chart"
-path = "src/lib.rs"
-
-[dependencies]
-icu_calendar = { version = "2.4.0", default-features = false }
-icu_datetime = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
-icu_locale = { version = "2.4.0", default-features = false }
-
-[dev-dependencies]
-criterion = "0.8.2"
-proptest = "1"
-
-[[bench]]
-name = "autoscale"
-harness = false
-
-[[bench]]
-name = "transforms"
-harness = false
-
-[package.metadata.docs.rs]
-all-features = true

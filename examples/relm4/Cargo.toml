@@ -1,0 +1,16 @@
+﻿[package]
+name = "candela-relm4-example"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[[bin]]
+name = "candela-relm4-example"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+candela-chart = { path = "../.." }
+candela-example-support = { path = "../support" }
+relm4 = { version = "=0.10.0", default-features = false, features = ["macros"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

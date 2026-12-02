@@ -32,6 +32,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev
       - uses: Swatinem/rust-cache@v2
       - name: Install GTK4 development libraries
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev pkg-config
@@ -43,6 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev
       - uses: Swatinem/rust-cache@v2
       - name: Install GTK4 development libraries
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev pkg-config
@@ -72,6 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88.0
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev
       - uses: Swatinem/rust-cache@v2
       - name: Install GTK4 development libraries
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev pkg-config
@@ -83,6 +86,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev
       - uses: Swatinem/rust-cache@v2
       - name: Install GTK4 development libraries
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-4-dev pkg-config
