@@ -14,6 +14,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  resolve-lock:
+    name: Resolve workspace lockfile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo generate-lockfile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candela-rune-cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+
   formatting:
     name: Formatting
     runs-on: ubuntu-latest
@@ -25,10 +38,15 @@ jobs:
       - run: cargo fmt --all -- --check
 
   lint:
+    needs: resolve-lock
     name: Clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: candela-rune-cargo-lock
+          path: .
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -38,10 +56,15 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test-linux:
+    needs: resolve-lock
     name: Tests (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: candela-rune-cargo-lock
+          path: .
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
@@ -51,28 +74,43 @@ jobs:
         run: cargo run --locked -p candela-rune-example -- --snap target/candela-rune.png
 
   test-windows:
+    needs: resolve-lock
     name: Tests (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: candela-rune-cargo-lock
+          path: .
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
 
   test-macos:
+    needs: resolve-lock
     name: Tests (macOS)
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: candela-rune-cargo-lock
+          path: .
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
 
   msrv:
+    needs: resolve-lock
     name: Minimum supported Rust version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: candela-rune-cargo-lock
+          path: .
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
@@ -80,10 +118,15 @@ jobs:
       - run: cargo check --workspace --exclude candela-rune-example --all-targets --all-features --locked
 
   docs:
+    needs: resolve-lock
     name: Documentation and package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: candela-rune-cargo-lock
+          path: .
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install native Linux UI dependencies
