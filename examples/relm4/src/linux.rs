@@ -81,6 +81,7 @@ enum AppMsg {
     SelectInterval(String),
 }
 
+#[derive(Debug)]
 enum CommandOutput {
     Market { generation: u64, event: MarketEvent },
 }
@@ -208,16 +209,14 @@ impl Component for AppModel {
             draw_chart(context, width, height, &mut draw_state.borrow_mut());
         });
         install_drag(
-            &widgets.chart_area,
+            &chart_area,
             model.chart.clone(),
-            sender.clone(),
             PointerButton::Primary,
             gtk::gdk::BUTTON_PRIMARY,
         );
         install_drag(
-            &widgets.chart_area,
+            &chart_area,
             model.chart.clone(),
-            sender.clone(),
             PointerButton::Secondary,
             gtk::gdk::BUTTON_SECONDARY,
         );
@@ -331,7 +330,6 @@ pub fn run() {
 fn install_drag(
     area: &gtk::DrawingArea,
     chart: Rc<RefCell<ChartState>>,
-    sender: ComponentSender<AppModel>,
     button: PointerButton,
     gtk_button: u32,
 ) {
