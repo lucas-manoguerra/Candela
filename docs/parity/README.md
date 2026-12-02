@@ -17,6 +17,7 @@ Do not silently import behavior from later releases, the next branch, or separat
 - [Public API and type surface](lightweight-charts-v5.3.0/api-surface.md)
 - [Series and data semantics](lightweight-charts-v5.3.0/series-and-data.md)
 - [Official examples catalog](lightweight-charts-v5.3.0/examples.md)
+- [Official plugin ecosystem](lightweight-charts-v5.3.0/plugins.md)
 - [Candela coverage matrix and known gaps](lightweight-charts-v5.3.0/coverage.md)
 
 ## Status vocabulary

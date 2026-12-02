@@ -48,6 +48,8 @@ This page distinguishes root package exports from API interfaces used by exporte
 - createSeriesMarkers
 - createUpDownMarkers
 
+The repository also ships separately packaged official plugins under packages/. They are not additional root exports or built-in series. See [plugins.md](plugins.md) for the package catalog and extension classification.
+
 ## Main API contracts and methods
 
 The following interfaces define the observable API shape used by factories and returned handles. Candela should preserve the conceptual grouping while choosing ownership-safe Rust handles and Result-based errors.

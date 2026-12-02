@@ -22,7 +22,8 @@ Lightweight Charts is a charting library, not the complete TradingView platform.
 |---|---|---|
 | Chart core | Chart lifecycle, standard series, data/time model, panes, scales, crosshair, gestures, options, events, rendering | Native Rust parity target |
 | Supported extension contracts | Custom series, series primitives, pane primitives, custom horizontal-scale behavior, custom renderers and hit testing | Public native extension architecture; no toolkit-specific drawing APIs in core |
-| Built-in plugins | Series markers, up/down markers, text watermark, image watermark | Separate extension/plugin parity; not additional built-in series types |
+| Core plugin factories | Series markers, up/down markers, text watermark, image watermark | Separate extension/plugin parity; not additional built-in series types |
+| Official plugin workspace | 13 feature plugins plus preview/authoring tools under packages/ | Separate packages; several rely on custom-series or primitive contracts |
 | Official application examples | Tooltips, legends, range switchers, infinite history, chart synchronization, click-to-add markers | Application patterns composed over chart APIs/events |
 | Application/domain logic | REST/WebSocket providers, indicators, trading orders, positions, risk, replay | Outside chart core; may feed data into Candela |
 
@@ -48,6 +49,7 @@ The tag contains 40 runnable example pages (.mdx pages, excluding the gallery in
 | Data and validation | src/model/series-data.ts, src/model/data-validators.ts, src/model/data-layer.ts |
 | Options/defaults | src/model/series-options.ts, src/api/options/ |
 | Built-in marker plugin | src/plugins/series-markers/ |
+| Official plugin packages | packages/lwc-plugin-*/ |
 | Official examples | website/examples/ |
 
 ## Related Candela work
