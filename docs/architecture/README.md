@@ -21,4 +21,8 @@ The core must not depend on a specific GUI framework or GPU API. Integrations be
 4. Make state ownership and mutation rules clear.
 5. Test invariants at module boundaries.
 
+## Restructuring
+
+The proposed subsystem boundaries, migration phases, and benchmark matrix are documented in the [chart engine restructuring roadmap](restructure-roadmap.md).
+
 See [compatibility](compatibility.md), [design decisions](../design/README.md), and the [v5.3.0 parity inventory](../parity/README.md).

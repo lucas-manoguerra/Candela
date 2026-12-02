@@ -1,4 +1,4 @@
-﻿# Design documents
+# Design documents
 
 This directory contains architecture proposals and Architecture Decision Records (ADRs).
 
@@ -12,3 +12,9 @@ Create files as NNNN-short-title.md with:
 - Alternatives considered.
 - Consequences and migration implications.
 - References.
+
+## Current proposals
+
+- [ADR 0004: Modular chart engine and subsystem boundaries](0004-modular-chart-engine.md)
+- [ADR 0005: Platform abstraction and optional Winit adapter](0005-platform-abstraction-winit.md)
+- [Chart engine restructuring roadmap](../architecture/restructure-roadmap.md)
