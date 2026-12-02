@@ -7,6 +7,10 @@ ignore = [
     # The affected VariantStrIter API is not called by Candela or its resolved
     # dependency sources. Re-evaluate when Dioxus/wry moves to gtk-rs 0.20+.
     "RUSTSEC-2024-0429",
+    # RUSTSEC-2026-0097 / GHSA-cq8v-f236-94qc: rand 0.7.3 is only a build-time
+    # dependency through phf_codegen. The vulnerable log + thread_rng feature
+    # combination is not enabled; see the dependency feature tree in SECURITY.md.
+    "RUSTSEC-2026-0097",
 ]
 
 [licenses]
