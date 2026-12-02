@@ -12,6 +12,13 @@ Do not report vulnerabilities in public issues. Use GitHub's private vulnerabili
 
 Reports may include memory safety, denial of service, unsafe input handling, dependency vulnerabilities, and unintended data exposure. The crate forbids unsafe Rust at the crate root. Reports involving unsafe dependencies or attempts to weaken this policy are in scope.
 
+## Known transitive dependency advisory exceptions
+
+- **RUSTSEC-2024-0429 / GHSA-wrw7-89jp-8q8g — glib 0.18.5 (moderate).** The package remains in the Dioxus Desktop Linux GTK/WebKit dependency graph through gtk-rs 0.18. The upstream fix is glib 0.20, which is incompatible with the current gtk-rs 0.18 line. The affected API is `VariantStrIter`; a source scan found no call sites outside glib itself. GitHub Dependency Review reports this locked package, so this exact GHSA is narrowly allowlisted there and in `deny.toml`. This is a residual Linux dependency risk, not a claim that the dependency is patched. Remove the exception when Dioxus/wry adopts gtk-rs 0.20+.
+- **RUSTSEC-2026-0097 — rand 0.7.3 (low).** This remains in Wry's build-time chain `phf_generator → phf_codegen → selectors → kuchikiki → wry`; it is not a runtime dependency of the example. The vulnerable behavior requires the `log` and `thread_rng` features plus a custom logger calling `rand::rng()`; neither feature is enabled and no such call sites exist in resolved sources. It is ignored only in `deny.toml` to account for the locked build-time package; GitHub Dependency Review does not currently report it in the PR comparison, and it is not allowlisted there. Re-evaluate when the upstream HTML-parser chain no longer pulls rand 0.7.x.
+
+All other dependency advisories remain blocking. Revalidate these exceptions against the lockfile and active feature graph whenever Dioxus, Wry, or platform dependencies change.
+
 ## Automated code-review guidance
 
 Automated reviewers (including Codex) should use this policy when inspecting changes that may affect security:
