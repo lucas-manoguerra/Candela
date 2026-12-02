@@ -13,6 +13,9 @@ use tokio_tungstenite::connect_async;
 
 const REST_BASE: &str = "https://data-api.binance.vision";
 const STREAM_BASE: &str = "wss://data-stream.binance.vision/ws";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HISTORY_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_PENDING_STREAM_UPDATES: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Interval {
@@ -249,21 +252,25 @@ async fn fetch_historical(
     symbol: &str,
     interval: Interval,
 ) -> Result<Vec<MarketCandle>, String> {
-    let response = client
-        .get(format!("{REST_BASE}/api/v3/klines"))
-        .query(&[
-            ("symbol", symbol),
-            ("interval", interval.as_str()),
-            ("limit", "500"),
-        ])
-        .send()
+    let response = tokio::time::timeout(
+        HISTORY_TIMEOUT,
+        client
+            .get(format!("{REST_BASE}/api/v3/klines"))
+            .query(&[
+                ("symbol", symbol),
+                ("interval", interval.as_str()),
+                ("limit", "500"),
+            ])
+            .send(),
+    )
+    .await
+    .map_err(|_| "historical request timed out".to_owned())?
+    .map_err(|error| format!("historical request failed: {error}"))?
+    .error_for_status()
+    .map_err(|error| format!("Binance REST error: {error}"))?;
+    let value = tokio::time::timeout(HISTORY_TIMEOUT, response.json::<Value>())
         .await
-        .map_err(|error| format!("historical request failed: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("Binance REST error: {error}"))?;
-    let value = response
-        .json::<Value>()
-        .await
+        .map_err(|_| "historical response body timed out".to_owned())?
         .map_err(|error| format!("invalid Binance response: {error}"))?;
     parse_rest_rows(value)
 }
@@ -334,8 +341,15 @@ pub async fn run_market_feed(
         }
 
         let mut connected_for = Duration::ZERO;
-        match connect_async(&stream_url).await {
-            Ok((socket, _)) => {
+        match tokio::time::timeout(CONNECT_TIMEOUT, connect_async(&stream_url)).await {
+            Err(_) => {
+                backfill_on_reconnect = true;
+                let _ = sender.send(MarketEvent::Error(format!(
+                    "Binance WebSocket connection timed out after {}s",
+                    CONNECT_TIMEOUT.as_secs()
+                )));
+            }
+            Ok(Ok((socket, _))) => {
                 let mut next_backfill_attempt = Instant::now() + Duration::from_secs(10);
                 let mut history_task =
                     Some(spawn_history_snapshot(&client, &symbol, interval, &sender));
@@ -392,6 +406,11 @@ pub async fn run_market_feed(
                                         Ok(candle) => {
                                             if history_task.is_some() {
                                                 pending_stream_updates.insert(candle.open_time_ms, candle);
+                                                while pending_stream_updates.len() > MAX_PENDING_STREAM_UPDATES {
+                                                    if let Some(oldest) = pending_stream_updates.keys().next().copied() {
+                                                        pending_stream_updates.remove(&oldest);
+                                                    }
+                                                }
                                             } else if sender.send(MarketEvent::Update(candle)).is_err() {
                                                 return;
                                             }
@@ -425,7 +444,7 @@ pub async fn run_market_feed(
                 connected_for = stream_started_at.elapsed();
                 backfill_on_reconnect = true;
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 backfill_on_reconnect = true;
                 let _ = sender.send(MarketEvent::Status(format!(
                     "WebSocket unavailable: {error}"
