@@ -516,6 +516,35 @@ fn chart_zoom_after_wheel(current: f64, delta_y: f32) -> f64 {
     (current * f64::from((-delta_y * 0.12).exp())).clamp(0.1, 2.5)
 }
 
+fn set_chart_zoom_at(state: &mut State, next_zoom: f64, anchor_x: f32) {
+    let next_zoom = next_zoom.clamp(0.1, 2.5);
+    let current_zoom = state.zoom_x;
+    if state.candles.is_empty() {
+        state.zoom_x = next_zoom;
+        return;
+    }
+    let layout = ChartLayout::compute(
+        f64::from(state.chart_size[0]),
+        f64::from(state.chart_size[1]),
+    );
+    if !layout.is_valid() {
+        state.zoom_x = next_zoom;
+        return;
+    }
+    let mut model = build_chart_model(&state.candles, state.interval);
+    let _ = model.fit_content(state.candles.len(), layout.plot.width());
+    let _ = model.set_zoom_x(current_zoom);
+    let _ = model.set_right_offset(state.right_offset);
+    let _ = model.horizontal_viewport_mut().zoom_to_at(
+        candela_chart::horizontal_viewport::DEFAULT_BAR_SPACING * next_zoom,
+        f64::from(anchor_x) - layout.plot.left,
+        state.candles.len().checked_sub(1),
+        layout.plot.width(),
+    );
+    state.zoom_x = model.zoom_x();
+    state.right_offset = model.horizontal_viewport().right_offset();
+}
+
 fn view(state: &State, _: &mut Cx<State>) -> El {
     let bg = Color {
         r: 0.025,
@@ -662,13 +691,15 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
             state.right_offset =
                 chart_pan_offset_after_drag(state.right_offset, delta, state.zoom_x);
         } else {
-            state.zoom_x = chart_zoom_after_wheel(state.zoom_x, event.dy);
+            let next_zoom = chart_zoom_after_wheel(state.zoom_x, event.dy);
+            set_chart_zoom_at(state, next_zoom, event.x);
         }
         tx.instant();
         true
     })
     .on_magnify(|state: &mut State, event: rune::MagnifyEvent, tx| {
-        state.zoom_x = (state.zoom_x * f64::from(1.0 + event.delta)).clamp(0.1, 2.5);
+        let next_zoom = (state.zoom_x * f64::from(1.0 + event.delta)).clamp(0.1, 2.5);
+        set_chart_zoom_at(state, next_zoom, event.x);
         tx.instant();
         true
     })
@@ -809,6 +840,34 @@ mod tests {
         assert!(chart_zoom_after_wheel(1.0, 1.0) < 1.0);
         assert_eq!(chart_zoom_after_wheel(2.5, -100.0), 2.5);
         assert_eq!(chart_zoom_after_wheel(0.1, 100.0), 0.1);
+
+        let mut state = State {
+            chart_size: [1120.0, 620.0],
+            ..State::default()
+        };
+        let layout = ChartLayout::compute(1120.0, 620.0);
+        let anchor_in_plot = layout.plot.width() * 0.4;
+        let anchor_in_canvas = (layout.plot.left + anchor_in_plot) as f32;
+        let last_index = state.candles.len() - 1;
+        let mut before = build_chart_model(&state.candles, state.interval);
+        assert!(before.fit_content(state.candles.len(), layout.plot.width()));
+        let _ = before.set_zoom_x(state.zoom_x);
+        let _ = before.set_right_offset(state.right_offset);
+        let logical_before = before
+            .horizontal_viewport()
+            .coordinate_to_logical(anchor_in_plot, Some(last_index), layout.plot.width())
+            .expect("logical coordinate before zoom");
+
+        set_chart_zoom_at(&mut state, 1.8, anchor_in_canvas);
+        let mut after = build_chart_model(&state.candles, state.interval);
+        assert!(after.fit_content(state.candles.len(), layout.plot.width()));
+        let _ = after.set_zoom_x(state.zoom_x);
+        let _ = after.set_right_offset(state.right_offset);
+        let logical_after = after
+            .horizontal_viewport()
+            .coordinate_to_logical(anchor_in_plot, Some(last_index), layout.plot.width())
+            .expect("logical coordinate after zoom");
+        assert!((logical_before - logical_after).abs() < 1e-6);
     }
 
     #[test]
