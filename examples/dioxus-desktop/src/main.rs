@@ -157,7 +157,9 @@ fn render_svg(state: &mut ChartState, width: f64, height: f64) -> String {
     );
     if state.candles.is_empty() {
         svg.push_str(&format!(
-            r##"<text x="600" y="350" fill="#a5b0c2" text-anchor="middle" font-family="sans-serif" font-size="13">{}</text></svg>"##,
+            r##"<text x="{}" y="{}" fill="#a5b0c2" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif" font-size="13">{}</text></svg>"##,
+            width * 0.5,
+            height * 0.5,
             escape_xml(&state.status)
         ));
         return svg;
@@ -297,6 +299,10 @@ fn render_svg(state: &mut ChartState, width: f64, height: f64) -> String {
 
 fn app() -> Element {
     let mut chart = use_signal(ChartState::new);
+    let mut revision = use_signal(|| 0_u64);
+    // Subscribe to an explicit render revision. ChartModel is mutated while
+    // composing SVG, so the chart signal itself must remain untracked here.
+    let _revision = revision();
     let mut generation = use_signal(|| 0_u64);
     let mut sidebar_width = use_signal(|| 64.0_f64);
     let mut resizing_sidebar = use_signal(|| false);
@@ -309,7 +315,7 @@ fn app() -> Element {
         let mut generation = generation;
         async move {
             let initial = {
-                let state = chart.read();
+                let state = chart.peek();
                 FeedCommand {
                     generation: 1,
                     symbol: state.symbol.clone(),
@@ -343,6 +349,7 @@ fn app() -> Element {
                             if let Some(event) = event {
                                 if generation() == current_generation {
                                     chart.with_mut(|state| apply_market_event(state, event));
+                                    *revision.write() += 1;
                                 }
                             } else { break; }
                         },
@@ -359,9 +366,10 @@ fn app() -> Element {
         let mut state = chart.write();
         render_svg(&mut state, width, height)
     };
-    let current_symbol = chart.read().symbol.clone();
-    let current_interval = chart.read().interval;
-    let status = chart.read().status.clone();
+    let snapshot = chart.peek();
+    let current_symbol = snapshot.symbol.clone();
+    let current_interval = snapshot.interval;
+    let status = snapshot.status.clone();
 
     rsx! {
         style { {STYLE} }
@@ -383,6 +391,7 @@ fn app() -> Element {
                         dispatch(state, &InteractionEvent::PointerUp(PointerUpEvent { button }), &layout);
                     }
                 });
+                *revision.write() += 1;
             },
             div { class: "toolbar",
                 div { class: "brand", "CANDELA" }
@@ -397,6 +406,7 @@ fn app() -> Element {
                             let next = generation() + 1;
                             generation.set(next);
                             feed.send(FeedCommand { generation: next, symbol, interval: current_interval });
+                            *revision.write() += 1;
                         }
                     },
                     for symbol in SYMBOLS { option { value: "{symbol}", "{symbol}" } }
@@ -411,6 +421,7 @@ fn app() -> Element {
                             let next = generation() + 1;
                             generation.set(next);
                             feed.send(FeedCommand { generation: next, symbol: current_symbol.clone(), interval });
+                            *revision.write() += 1;
                         }
                     },
                     for interval in Interval::ALL { option { value: "{interval.as_str()}", "{interval}" } }
@@ -451,17 +462,24 @@ fn app() -> Element {
                                         button, x: plot_local_x(&layout, point.x), y: point.y, modifiers: Modifiers::default(),
                                     }), &layout);
                                 });
+                                *revision.write() += 1;
                             }
                         }
                     },
                     onmousemove: move |event: MouseEvent| {
                         let point = event.data().element_coordinates();
                         let layout = ChartLayout::compute(width, height);
-                        chart.with_mut(|state| {
+                        let changed = chart.with_mut(|state| {
                             if state.interaction.is_gesture_active() {
                                 dispatch(state, &InteractionEvent::PointerDrag(PointerDragEvent { x: plot_local_x(&layout, point.x), y: point.y }), &layout);
+                                true
+                            } else {
+                                false
                             }
                         });
+                        if changed {
+                            *revision.write() += 1;
+                        }
                     },
                     onwheel: move |event: WheelEvent| {
                         event.prevent_default();
@@ -476,6 +494,7 @@ fn app() -> Element {
                                     x: plot_local_x(&layout, point.x), y: point.y, modifiers: Modifiers::default(),
                                 }), &layout);
                             });
+                            *revision.write() += 1;
                         }
                     },
                     dangerous_inner_html: "{svg}"
@@ -528,6 +547,13 @@ mod tests {
         state.status = "<feed & connection>".to_owned();
         let svg = render_svg(&mut state, WIDTH, HEIGHT);
         assert!(svg.contains("&lt;feed &amp; connection&gt;"));
+    }
+
+    #[test]
+    fn empty_market_placeholder_tracks_the_current_viewport_center() {
+        let mut state = ChartState::new();
+        let svg = render_svg(&mut state, 800.0, 600.0);
+        assert!(svg.contains(r#"x="400" y="300""#));
     }
 
     #[test]
