@@ -37,6 +37,7 @@ enum Message {
     SymbolChanged(String),
     IntervalChanged(Interval),
     Market {
+        generation: u64,
         symbol: String,
         interval: Interval,
         event: MarketEvent,
@@ -54,6 +55,7 @@ struct TradingExample {
     panes: pane_grid::State<PaneContent>,
     symbol: String,
     interval: Interval,
+    generation: u64,
     candles: Vec<MarketCandle>,
     status: String,
     history_loaded: bool,
@@ -71,6 +73,7 @@ impl TradingExample {
             panes,
             symbol: "BTCUSDT".to_owned(),
             interval: Interval::OneMinute,
+            generation: 0,
             candles: Vec::new(),
             status: "Connecting to Binance...".to_owned(),
             history_loaded: false,
@@ -82,6 +85,7 @@ impl TradingExample {
             Message::SymbolChanged(symbol) => {
                 if self.symbol != symbol {
                     self.symbol = symbol;
+                    self.generation = self.generation.wrapping_add(1);
                     self.candles.clear();
                     self.history_loaded = false;
                     self.status = format!("Loading {} | {}...", self.symbol, self.interval);
@@ -90,17 +94,19 @@ impl TradingExample {
             Message::IntervalChanged(interval) => {
                 if self.interval != interval {
                     self.interval = interval;
+                    self.generation = self.generation.wrapping_add(1);
                     self.candles.clear();
                     self.history_loaded = false;
                     self.status = format!("Loading {} | {}...", self.symbol, self.interval);
                 }
             }
             Message::Market {
+                generation,
                 symbol,
                 interval,
                 event,
             } => {
-                if symbol == self.symbol && interval == self.interval {
+                if self.accepts_market_event(generation, &symbol, interval) {
                     match event {
                         MarketEvent::Historical(candles) => {
                             merge_history(&mut self.candles, candles);
@@ -132,8 +138,15 @@ impl TradingExample {
         iced::Task::none()
     }
 
+    fn accepts_market_event(&self, generation: u64, symbol: &str, interval: Interval) -> bool {
+        generation == self.generation && symbol == self.symbol && interval == self.interval
+    }
+
     fn subscription(&self) -> Subscription<Message> {
-        Subscription::run_with((self.symbol.clone(), self.interval), market_feed)
+        Subscription::run_with(
+            (self.symbol.clone(), self.interval, self.generation),
+            market_feed,
+        )
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -196,10 +209,11 @@ impl TradingExample {
     }
 }
 
-fn market_feed(data: &(String, Interval)) -> Pin<Box<dyn Stream<Item = Message> + Send>> {
+fn market_feed(data: &(String, Interval, u64)) -> Pin<Box<dyn Stream<Item = Message> + Send>> {
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let symbol = data.0.clone();
     let interval = data.1;
+    let generation = data.2;
     tokio::spawn(run_market_feed(symbol.clone(), interval, sender));
     Box::pin(stream::unfold(receiver, move |mut receiver| {
         let symbol = symbol.clone();
@@ -207,6 +221,7 @@ fn market_feed(data: &(String, Interval)) -> Pin<Box<dyn Stream<Item = Message> 
             receiver.recv().await.map(|event| {
                 (
                     Message::Market {
+                        generation,
                         symbol,
                         interval,
                         event,
@@ -661,4 +676,26 @@ fn main() -> iced::Result {
         ..Default::default()
     })
     .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_market_generations_are_rejected_even_after_switching_back() {
+        let mut app = TradingExample::new();
+        let original_generation = app.generation;
+        let symbol = app.symbol.clone();
+        let interval = app.interval;
+
+        let _ = app.update(Message::SymbolChanged("ETHUSDT".to_owned()));
+        let _ = app.update(Message::SymbolChanged(symbol.clone()));
+
+        assert_eq!(app.symbol, symbol);
+        assert_eq!(app.interval, interval);
+        assert_ne!(app.generation, original_generation);
+        assert!(!app.accepts_market_event(original_generation, &symbol, interval));
+        assert!(app.accepts_market_event(app.generation, &symbol, interval));
+    }
 }
