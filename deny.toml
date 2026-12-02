@@ -1,5 +1,14 @@
 [advisories]
 yanked = "deny"
+ignore = [
+    # RUSTSEC-2024-0429 / GHSA-wrw7-89jp-8q8g: glib 0.18.5 remains in the
+    # Dioxus Desktop Linux GTK/WebKit dependency graph; gtk-rs 0.18 requires
+    # glib 0.18, while the upstream fix is glib 0.20. Re-evaluate on gtk-rs 0.20+.
+    "RUSTSEC-2024-0429",
+    # RUSTSEC-2026-0097: rand 0.7.3 remains in Wry's build-time phf_codegen
+    # chain. Its vulnerable feature combination is not enabled; see SECURITY.md.
+    "RUSTSEC-2026-0097",
+]
 
 [licenses]
 version = 2

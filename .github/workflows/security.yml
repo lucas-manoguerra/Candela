@@ -23,7 +23,7 @@ jobs:
       - run: cargo deny check
 
   dependency-review:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     name: Dependency review
     runs-on: ubuntu-latest
     permissions:
@@ -32,3 +32,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/dependency-review-action@v5
+        with:
+          # Explicitly compare main to the selected ref for manual runs.
+          base-ref: ${{ github.event.pull_request.base.ref || 'main' }}
+          head-ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          # Only the two documented transitive Dioxus Desktop advisories are
+          # accepted; all other findings remain blocking.
+          allow-ghsas: GHSA-wrw7-89jp-8q8g, GHSA-cq8v-f236-94qc
