@@ -154,3 +154,20 @@ Before implementing a broad facade, resolve the chart/series handle ownership co
 6. Validate through an external consumer crate and stale-handle, lifecycle, and data-update tests.
 
 See [ADR 0008](../design/0008-public-chart-api-ownership.md). This proposal does not yet select a lock implementation or claim cross-thread mutation as a public guarantee.
+
+## Mandatory architecture principle: separation of responsibilities and encapsulation
+
+[ADR 0009](../design/0009-strict-separation-and-encapsulation.md) is an accepted, project-wide architectural constraint for all work under #71 and #74 and for subsequent Candela development.
+
+- Every component must have one cohesive, explicit responsibility and a documented boundary.
+- Internal state, registries, caches, synchronization primitives, and backend/framework resources remain encapsulated by default.
+- Collaboration happens through narrow, typed, Candela-owned contracts; no component reaches into another component's private implementation.
+- Domain invariants have one owner and one authoritative implementation.
+- Dependencies point inward toward stable contracts. Core domain code never depends on concrete UI, platform, renderer, GPU, or text providers.
+- Lifecycle, ownership, mutation, invalidation, failure, and concurrency semantics are explicit at the owning boundary.
+- Renderers consume renderer-neutral snapshots/contracts and cannot mutate authoritative chart state.
+- Platform and framework adapters translate at the edge and do not redefine chart behavior.
+- Each subsystem is tested independently and through its public boundary contracts.
+
+**Merge gate:** a PR that introduces avoidable responsibility leakage, breaks encapsulation, exposes implementation details without a deliberate API decision, or creates an unnecessary core-to-adapter dependency must be redesigned before merge. This applies to implementation, tests, examples, benchmarks, and documentation—not only production modules.
+
