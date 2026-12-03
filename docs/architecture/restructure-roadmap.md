@@ -144,17 +144,17 @@ The current renderer audit and proposed ADR 0007 establish a dedicated text work
 
 ## Public API ownership milestone (#71)
 
-Before implementing a broad facade, resolve the chart/series handle ownership contract:
+The initial ownership contract and first public facade slice are implemented.
 
-1. Keep `ChartModel` as the authoritative engine state and retain the low-level API during the 0.x transition.
-2. Add a separate `Chart` facade and chart-allocated opaque series identities.
-3. Expose typed handles with bounded operations; never return internal references or synchronization guards.
-4. Define deterministic invalidation when a series is removed or its chart is dropped.
-5. Prototype borrowed, single-threaded shared, and thread-safe shared ownership where viable. Benchmark update throughput and reader/writer contention before selecting a synchronization primitive.
-6. Validate through an external consumer crate and stale-handle, lifecycle, and data-update tests.
+- ChartModel remains the authoritative engine state and its low-level API is preserved.
+- Chart is a separate high-level facade with chart-allocated opaque series identities.
+- CandlestickSeriesHandle and HistogramSeriesHandle provide bounded typed operations without exposing internal references or synchronization guards.
+- Arc<Mutex<ChartState>> is the initial private synchronization strategy. Chart and handles are Send + Sync; operations for one chart are serialized.
+- Weak handles do not keep the chart alive. Series removal, explicit chart removal, and final Chart-owner drop deterministically invalidate handles.
+- Workspace tests cover data updates, clone semantics, stale handles, lock poisoning, and the external consumer prelude.
+- The initial scope is Candlestick and Histogram only. Chart options, series styling, immutable renderer snapshots, events, and the other four built-in series remain follow-up work.
 
-See [ADR 0008](../design/0008-public-chart-api-ownership.md). This proposal does not yet select a lock implementation or claim cross-thread mutation as a public guarantee.
-
+See [ADR 0008](../design/0008-public-chart-api-ownership.md) and the [public facade guide](../api/public-chart-facade.md). The synchronization decision is evidence-based for the initial 0.x facade and may be revisited only with representative workload measurements.
 ## Mandatory architecture principle: separation of responsibilities and encapsulation
 
 [ADR 0009](../design/0009-strict-separation-and-encapsulation.md) is an accepted, project-wide architectural constraint for all work under #71 and #74 and for subsequent Candela development.
@@ -170,4 +170,3 @@ See [ADR 0008](../design/0008-public-chart-api-ownership.md). This proposal does
 - Each subsystem is tested independently and through its public boundary contracts.
 
 **Merge gate:** a PR that introduces avoidable responsibility leakage, breaks encapsulation, exposes implementation details without a deliberate API decision, or creates an unnecessary core-to-adapter dependency must be redesigned before merge. This applies to implementation, tests, examples, benchmarks, and documentation—not only production modules.
-

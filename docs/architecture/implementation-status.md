@@ -6,6 +6,7 @@ See the [v5.3.0 parity inventory](../parity/README.md) for the pinned upstream s
 
 ## Implemented foundations
 
+- High-level Chart facade with chart-allocated opaque Candlestick/Histogram handles, shared clone semantics, weak handle ownership, deterministic remove/drop invalidation, Send + Sync contract, and typed error mapping. The public API and lifecycle are covered by external integration tests; see docs/api/public-chart-facade.md.
 - Native chart model and typed candlestick and histogram data.
 - Stable pane identities, model-owned pane registration, relative height weights, series-to-pane assignment lifecycle, weighted pane rectangle allocation, and independent per-pane default/overlay vertical viewport state.
 - UTC timestamps, calendar business days, logical ranges, horizontal viewport, and shared time-scale primitives.
@@ -40,7 +41,7 @@ The complete upstream v5.3.0 surface remains larger than the current implementat
 - Custom horizontal scale behavior and extension/plugin contracts.
 - Complete crosshair, current-price marker, and hit-testing semantics across all scales.
 - Remaining series-marker parity: concrete glyph/text drawing, marker-driven autoscale expansion, broader collision avoidance, and interaction semantics. Pane-scoped hit testing for rendered glyphs and measured labels is implemented, and series-marker candidates are integrated into a combined scene selection entry point with deterministic distance and paint-layer tie-breaking.
-- Remaining upstream series types, series options, price lines, and other chart primitives.
+- Remaining upstream series types, series options, chart-wide options, public immutable renderer snapshots, events/subscriptions, price lines, and other chart primitives.
 - Renderer adapter behavior, text measurement, and platform presentation contracts.
 
 The authoritative list of gaps should be maintained as individually testable GitHub issues with upstream source references.
