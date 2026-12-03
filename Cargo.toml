@@ -64,3 +64,7 @@ harness = false
 [[bench]]
 name = "facade_ownership"
 harness = false
+
+[[bench]]
+name = "immutable_snapshot"
+harness = false
