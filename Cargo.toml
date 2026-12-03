@@ -48,3 +48,7 @@ harness = false
 [[bench]]
 name = "geometry"
 harness = false
+
+[[bench]]
+name = "scene_topology"
+harness = false
