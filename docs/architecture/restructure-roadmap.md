@@ -141,3 +141,16 @@ The current renderer audit and proposed ADR 0007 establish a dedicated text work
 - Preserve framework-native text only as a temporary adapter/reference path while common metrics and visual fixtures are built.
 - Test font fallback, mixed scripts, baseline/advance/ink bounds, fractional DPI, cold/warm caches, atlas pressure, and text updates on crosshair/price labels.
 - No final font or glyph dependency is selected until compatibility with Rust 1.88, licensing, target coverage, deterministic headless tests, and benchmark evidence are reviewed.
+
+## Public API ownership milestone (#71)
+
+Before implementing a broad facade, resolve the chart/series handle ownership contract:
+
+1. Keep `ChartModel` as the authoritative engine state and retain the low-level API during the 0.x transition.
+2. Add a separate `Chart` facade and chart-allocated opaque series identities.
+3. Expose typed handles with bounded operations; never return internal references or synchronization guards.
+4. Define deterministic invalidation when a series is removed or its chart is dropped.
+5. Prototype borrowed, single-threaded shared, and thread-safe shared ownership where viable. Benchmark update throughput and reader/writer contention before selecting a synchronization primitive.
+6. Validate through an external consumer crate and stale-handle, lifecycle, and data-update tests.
+
+See [ADR 0008](../design/0008-public-chart-api-ownership.md). This proposal does not yet select a lock implementation or claim cross-thread mutation as a public guarantee.
