@@ -17,3 +17,9 @@ Benchmark policy:
 5. A performance change must preserve correctness tests and document its trade-offs.
 
 Benchmarks are diagnostic tools, not evidence of full upstream parity.
+
+## Scene and geometry baselines
+
+- cargo bench --bench scene measures ChartScene::from_model separately from model construction.
+- cargo bench --bench geometry measures CPU vertex generation for candlesticks and volume bars.
+- Fixtures are prepared outside the timed loop; each group reports 1k, 10k, and 100k observations.
