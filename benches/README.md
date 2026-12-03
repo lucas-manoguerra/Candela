@@ -1,4 +1,4 @@
-# Benchmarks
+﻿# Benchmarks
 
 Candela uses Criterion for reproducible microbenchmarks.
 
@@ -23,3 +23,8 @@ Benchmarks are diagnostic tools, not evidence of full upstream parity.
 - cargo bench --bench scene measures ChartScene::from_model separately from model construction.
 - cargo bench --bench geometry measures CPU vertex generation for candlesticks and volume bars.
 - Fixtures are prepared outside the timed loop; each group reports 1k, 10k, and 100k observations.
+
+## Multi-series and multi-pane scene baseline
+
+- `cargo bench --bench scene_topology` measures `ChartScene::from_model` with 1, 4, and 8 candlestick series across 1, 2, and 4 panes.
+- Runs at 1k and 10k observations per series; model construction remains outside the timed loop.
