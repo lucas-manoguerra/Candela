@@ -59,7 +59,7 @@ fn benchmark_multi_series_scene(c: &mut Criterion) {
     for point_count in [1_000usize, 10_000] {
         for (series_count, pane_count) in [(1usize, 1usize), (4, 2), (8, 4)] {
             let model = build_model(point_count, series_count, pane_count);
-            let scenario = format!("{series_count}_series_{pane_count}_panes");
+            let scenario = format!("{series_count}_candles_plus_histogram_{pane_count}_panes");
             group.bench_with_input(
                 BenchmarkId::new(scenario, point_count),
                 &model,

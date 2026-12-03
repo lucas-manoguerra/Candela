@@ -1,4 +1,4 @@
-﻿# Benchmarks
+# Benchmarks
 
 Candela uses Criterion for reproducible microbenchmarks.
 
@@ -26,5 +26,5 @@ Benchmarks are diagnostic tools, not evidence of full upstream parity.
 
 ## Multi-series and multi-pane scene baseline
 
-- `cargo bench --bench scene_topology` measures `ChartScene::from_model` with 1, 4, and 8 candlestick series across 1, 2, and 4 panes.
+- `cargo bench --bench scene_topology` measures `ChartScene::from_model` with 1, 4, and 8 candlestick series across 1, 2, and 4 panes, plus one fixed histogram series used as the volume series.
 - Runs at 1k and 10k observations per series; model construction remains outside the timed loop.
