@@ -143,6 +143,17 @@ Options are grouped by owner and series type. Important v5.3.0 families include:
 
 Defaults live in src/api/options/. The detailed options inventory must record defaults and partial-update semantics, not just property names.
 
+## Current Candela facade (implemented slice)
+
+Candela now exposes a high-level Rust facade from src/lib.rs and candela_chart::prelude:
+
+- Chart::new creates default model state.
+- Chart::add_candlestick_series and Chart::add_histogram_series allocate internal identities and return opaque typed handles.
+- CandlestickSeriesHandle and HistogramSeriesHandle expose set_data, update, owned data readback, len, is_empty, and remove.
+- Chart clones share state; series handles are weakly owned. Series removal, explicit chart removal, and final chart-owner drop invalidate handles deterministically.
+- Chart and the initial handles are Send + Sync. Operations on one chart are serialized internally; synchronization guards are not exposed.
+
+This is only the first #71 API slice. It does not yet implement chart-wide options, series styling options, events/subscriptions, immutable renderer snapshots, or the four remaining built-in series. See [the public facade guide](../../api/public-chart-facade.md) and [ADR 0008](../../design/0008-public-chart-api-ownership.md).
 ## Candela mapping (current)
 
-Candela's public entry point is src/lib.rs. It intentionally exposes a model/scene-oriented Rust API, not a createChart facade. ChartModel supports typed candlestick and histogram series, stable panes, default/overlay price scales, shared time, renderer-neutral scene composition, interaction events/controllers, locale formatting, and series markers. See coverage.md for feature-level status. High-level chart/series handles and the full six-series API remain part of issue #71.
+Candela's public entry point is src/lib.rs. It exposes both the low-level ChartModel and the initial high-level Chart facade with opaque Candlestick and Histogram handles. ChartModel continues to support stable panes, default/overlay price scales, shared time, renderer-neutral scene composition, interaction events/controllers, locale formatting, and series markers. The facade is intentionally limited to the two implemented series kinds; options, snapshots, subscriptions, and the other four built-in series remain tracked by #71. See coverage.md for feature-level status.

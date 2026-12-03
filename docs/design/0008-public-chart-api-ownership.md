@@ -1,96 +1,97 @@
 # ADR 0008: Public chart facade and typed series-handle ownership
 
-- Status: proposed
-- Related: issues #71 and #74
+- Status: accepted
+- Related: issues #71 and #74; ADR 0009
 
 ## Context
 
-Candela currently exposes a renderer-neutral, mutable `ChartModel`. Callers construct series with caller-assigned `SeriesId` values, insert them into the model, and retain access to the model to perform updates. This is a useful engine-level API, but it does not meet the intended Lightweight Charts-style experience:
+Candela exposes a renderer-neutral mutable ChartModel. Callers currently construct series with caller-assigned SeriesId values, insert them into the model, and retain access to the model to perform updates. This is useful as a low-level engine API, but it does not provide the intended Lightweight Charts-style developer experience.
 
-- A chart should be created from one public entry point with defaults.
-- Series should be added through that chart and return typed handles.
-- A handle should provide typed data operations without requiring the caller to look up a series by ID.
-- Removing a series or dropping its chart must make stale handles fail deterministically.
-- Renderers and host frameworks must not receive or depend on internal lock guards or mutable references into chart state.
+The high-level API must create a functional chart with defaults, add series through the chart, return typed handles, and keep engine storage and synchronization details private. It must not make Candela own a host event loop, window, GPU resource, or UI framework.
 
-The public facade must not force Candela to own a host event loop, window, GPU resource, or UI framework. It must also preserve short, bounded data-update paths and permit a future host to schedule rendering independently.
+## Decision
 
-## Decision constraints
-
-1. Keep `ChartModel` as the authoritative engine state and preserve its existing low-level API during the 0.x transition.
-2. Add a separate high-level facade; do not turn `ChartModel` into a UI or renderer object.
-3. Give each series a stable internal identity allocated by the chart. Public handles are typed and opaque; callers should not need to allocate IDs.
-4. Handles must not expose references, guards, or pointers into internal storage. Every operation is a bounded method call returning an owned result or a domain error.
-5. A handle is valid only while its owning chart state exists and its series identity remains registered. Removal invalidates all clones of that handle.
-6. Chart clones, if supported, share one chart state; they are not deep copies. Deep-copy semantics must be explicit and separately named.
-7. Renderer integration consumes immutable scene/snapshot contracts and never receives the facade's synchronization primitive.
-8. No backend, toolkit, windowing, text, or GPU dependency is added to the core facade.
+1. Keep ChartModel as the authoritative engine state and preserve its low-level API during the 0.x transition.
+2. Add a separate Chart facade. Do not turn ChartModel into a UI or renderer object.
+3. Allocate series identities inside the owning chart. Public handles are typed and opaque; consumers do not allocate or inspect SeriesId.
+4. Use Arc<Mutex<ChartState>> for the initial facade implementation. Synchronization is private; all operations are bounded and serialized.
+5. Series handles store Weak references. A handle does not keep its chart alive.
+6. Cloning Chart shares the same state. Cloning a series handle refers to the same registered series.
+7. Removing a series invalidates all clones of its handle. Explicit chart removal releases its model state and invalidates all series handles. Dropping the final Chart owner also invalidates handles.
+8. Chart and the initial typed handles implement Send + Sync. This is a public concurrency guarantee for the 0.x facade; it does not imply parallel mutation of one chart.
+9. Mutex poisoning is translated into a typed ChartError. No lock guard, internal reference, pointer, or synchronization primitive escapes through public methods.
+10. Model invariants and data validation remain owned by ChartModel and the existing typed series implementations.
+11. Renderer integration will consume immutable scene/snapshot contracts in a separate increment. It will never receive the facade synchronization primitive.
+12. No backend, toolkit, windowing, text, or GPU dependency is added to the core facade.
 
 ## Ownership and synchronization alternatives
 
-### A. Borrowed handles tied to `&mut Chart`
+### Borrowed handles tied to mutable Chart
 
-This is simple and avoids synchronization, but a handle borrowing the chart prevents ordinary chart operations while the handle is alive. It does not support the expected ergonomic pattern of retaining multiple series handles and updating them independently.
+Rejected for the ergonomic facade. A handle borrowing Chart mutably prevents ordinary chart operations while the handle is alive and does not support retaining multiple independently usable handles.
 
-### B. Single-threaded shared ownership (`Rc<RefCell<_>>`)
+### Rc<RefCell<ChartState>>
 
-This gives ergonomic handles with low overhead, but makes the facade non-`Send` and non-`Sync`, introduces runtime borrow failures, and constrains integration with hosts that receive data from worker threads.
+Rejected for the initial public contract. It is single-threaded, makes the facade non-Send and non-Sync, and introduces runtime borrow failures for hosts that receive market data from worker threads.
 
-### C. Thread-safe shared ownership (`Arc<RwLock<_>>` or equivalent)
+### Arc<RwLock<ChartState>>
 
-This supports independently retained handles and cross-thread access, but introduces synchronization overhead and potential contention. It must not leak lock guards into public APIs. The concrete lock implementation and whether cross-thread mutation is supported as a public guarantee require a focused prototype and measurements before acceptance.
+Measured as an alternative. It supports concurrent readers, but the measured read and reader/writer contention advantages were negligible and not statistically significant in the repeated facade-shaped workload. It adds read/write semantics without a demonstrated benefit for the initial update-oriented API.
 
-### D. Command queue / owner-thread mutation
+### Command queue / owner-thread mutation
 
-This can keep chart state single-owner and make host scheduling explicit, but requires queue semantics, backpressure, ordering, and result delivery. It is a possible future integration layer, not a prerequisite for the first public facade.
+Deferred. It may be useful for explicit host scheduling, but requires queue ordering, backpressure, and result-delivery contracts. It is not a prerequisite for the first public facade.
 
-## Proposed contract
+## Initial public contract
 
-The first API slice should define:
+The first implementation provides:
 
-- `Chart` as the high-level owner/facade with default construction and explicit options.
-- Typed handles such as `CandlestickSeriesHandle` and `HistogramSeriesHandle`.
-- Chart-allocated opaque series identity.
-- `set_data`, `update`, and read-only query methods on the corresponding typed handle.
-- A common error model distinguishing dropped chart, removed series, wrong series kind, invalid data, and synchronization failure where applicable.
-- Explicit chart removal and deterministic stale-handle behavior.
-- A renderer-neutral immutable snapshot/scene boundary; no public synchronization guards.
+- Chart::new with default model state.
+- Chart::add_candlestick_series and Chart::add_histogram_series.
+- Chart::series_count and idempotent Chart::remove.
+- Opaque typed CandlestickSeriesHandle and HistogramSeriesHandle.
+- set_data, update, data, len, is_empty, and handle-level remove.
+- A common ChartError for dropped/removed chart, removed series, wrong series kind, exhausted identities, model validation failures, and synchronization poisoning.
+- A prelude exposing the initial facade and validated point/time types.
 
-The first implementation must remain narrow: support the currently implemented Candlestick and Histogram series, reuse the existing validated point types and model operations, and do not pretend that the other four upstream built-in series are implemented.
+The initial scope is intentionally limited to Candlestick and Histogram, the two series kinds currently implemented by the model. This API does not claim that Bar, Line, Area, or Baseline series exist.
 
-## Required prototype and acceptance tests
+Chart-wide options, series styling options, broader data/time convenience types, events, immutable renderer snapshots, and additional series types remain subsequent increments. They must preserve the accepted ownership and encapsulation contract.
 
-Before marking the synchronization choice accepted:
+## Required tests and review gates
 
-- Benchmark direct `ChartModel` mutation against each viable facade implementation.
-- Measure single-thread update throughput and concurrent reader/writer contention.
-- Verify that handle methods never return borrowed internal references or lock guards.
-- Verify stale handles after series removal and chart destruction.
-- Verify chart clones share state if `Clone` is implemented.
-- Verify duplicate/removal/update behavior and model invariants remain intact.
-- Compile an external-crate example using only documented public exports.
-- Run workspace tests, Clippy, rustdoc, MSRV, and all supported CI targets.
+- Compile an external consumer test using only documented public exports and the prelude.
+- Verify Chart and typed handles implement Send + Sync.
+- Verify chart clones share state and handle clones share one series.
+- Verify set_data duplicate rejection is atomic and update replaces/appends/rejects historical timestamps according to model rules.
+- Verify stale handles after series removal, explicit chart removal, and final chart-owner destruction.
+- Verify synchronization poisoning becomes a typed error.
+- Verify no handle operation returns borrowed internal data or a lock guard.
+- Run workspace tests, Clippy, rustdoc, MSRV, package verification, and all supported CI targets.
+
+## Initial implementation and benchmark evidence (2026-12-03)
+
+The initial facade is implemented in src/chart.rs. It delegates mutations and validation to ChartModel, owns the ID allocation boundary, stores only weak references in series handles, and exposes owned data copies.
+
+The benchmark uses the actual public facade and compares equivalent Weak-handle Mutex/RwLock prototypes on the development Windows host (Intel Core i5-10400 @ 2.90 GHz, rustc 1.100.0). Criterion used sample size 10, 1 s warm-up, and 2 s measurement:
+
+| Workload | Public facade / Mutex prototype | RwLock prototype |
+|---|---:|---:|
+| Public facade update + length query | 9.28 us | — |
+| Public facade length query | 23.56 ns | — |
+| Weak-handle update + length query | 9.64 us | 9.94 us |
+| Weak-handle read | 24.43 ns | 24.41 ns |
+| Two readers + one writer (10,000 operations per worker, thread setup included) | 114.20 ms | 114.14 ms |
+
+Criterion detected no statistically significant contention difference in this repeated run (Mutex p=0.90; RwLock p=0.18). The read difference is negligible, and the update path modestly favors Mutex. This is not a universal performance claim. Mutex is selected for the initial facade because its exclusive-access semantics are simpler and no repeatable RwLock advantage was measured for this workload. Revisit only with representative multi-host profiles and end-to-end snapshot/render measurements.
+
+The integration suite verifies data ordering, duplicate rejection without mutation, latest-point replacement/appending, historical-update rejection, clone semantics, deterministic stale-handle errors, prelude usability, and Send + Sync. A unit test verifies poison-to-domain-error translation.
 
 ## Consequences
 
-- The low-level model remains useful for advanced integrations and deterministic tests.
-- The facade becomes the recommended entry point for ordinary consumers.
-- Handle ownership and synchronization are explicit API design decisions, not incidental implementation details.
-- No concrete synchronization primitive is selected by this proposal. A measured prototype is required before accepting that part of the design.
-
-## Initial ownership prototype evidence (2026-12-03)
-
-A Criterion prototype now compares direct borrowed access, Rc<RefCell<ChartModel>>, Arc<Mutex<ChartModel>>, and Arc<RwLock<ChartModel>>. The fixture contains 1,000 candlestick observations and measures replacing the latest observation plus a read, as well as read-only lookup.
-
-On one Windows host (Intel Core i5-10400 @ 2.90 GHz, rustc 1.100.0), observed medians were:
-
-| Strategy | Update + lookup | Read-only lookup |
-|---|---:|---:|
-| Borrowed direct model | 8.94 us | 2.05 ns |
-| Rc<RefCell<ChartModel>> | 9.92 us | 2.66 ns |
-| Arc<Mutex<ChartModel>> | 9.99 us | 14.82 ns |
-| Arc<RwLock<ChartModel>> | 9.62 us | 14.86 ns |
-
-A separate two-reader/one-writer batch (10,000 operations per worker, including thread setup/join) measured 114.49 ms for Mutex and 106.28 ms for RwLock. This is preliminary evidence only: one machine, one contention profile, and thread lifecycle included.
-
-The prototype suggests that the uncontended write overhead is modest relative to the current model update path, while lock acquisition is visible on read-only paths. RwLock showed a small advantage in this particular reader/writer batch but no uncontended read advantage over Mutex. No synchronization primitive is accepted by this ADR yet. Repeatable contention profiles, poisoning/error semantics, chart-handle lifecycle, clone/drop behavior, and full facade overhead remain required before a decision.
+- ChartModel remains available for advanced integrations and deterministic engine-level tests.
+- Chart becomes the recommended entry point for ordinary consumers.
+- Internal IDs, registries, lock guards, and synchronization choices remain encapsulated.
+- The initial facade serializes operations per chart; concurrent access is safe, but not parallelized.
+- The synchronization primitive can be replaced internally if repeatable workload evidence justifies it without changing public contracts.
+- The first slice is intentionally narrow; parity must not be inferred from the existence of the facade alone.

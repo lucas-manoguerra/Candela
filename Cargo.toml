@@ -60,3 +60,7 @@ harness = false
 [[bench]]
 name = "ownership"
 harness = false
+
+[[bench]]
+name = "facade_ownership"
+harness = false

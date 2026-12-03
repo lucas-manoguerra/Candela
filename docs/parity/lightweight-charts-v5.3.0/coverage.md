@@ -4,10 +4,10 @@ This matrix records the current Rust implementation boundary, not a parity claim
 
 | Domain | Status | Candela implementation/evidence | Remaining comparison work |
 |---|---|---|---|
-| Chart creation and lifecycle | partial | ChartModel::new, model-owned series/panes/scales, ChartScene::from_model | No single high-level createChart facade, container/surface lifecycle, full chart options, or destruction contract. Tracked by #71. |
-| Built-in series | partial | Typed CandlestickSeries and HistogramSeries; independent scene/render bundles | Bar, Line, Area, and Baseline are absent. Existing two series still need per-option and edge-case comparison. |
+| Chart creation and lifecycle | partial | Chart::new, chart-allocated typed handles, shared Chart clone state, explicit remove/drop invalidation, ChartModel::new, ChartScene::from_model; public integration tests cover lifecycle | No container/surface lifecycle, resize/auto-size, full chart options, screenshot, or renderer snapshot contract. Tracked by #71. |
+| Built-in series | partial | Typed CandlestickSeries and HistogramSeries; public CandlestickSeriesHandle and HistogramSeriesHandle; independent scene/render bundles | Bar, Line, Area, and Baseline are absent. Existing two series still need per-option and edge-case comparison. |
 | Custom series | planned | Renderer-neutral scene and geometry foundations only | No public custom-series data/view/renderer/autoscale/hit-test contract. |
-| Data operations | partial | Ordered replace/upsert/update-last operations; typed validation; shared logical time scale; whitespace timestamps | No unified setData/update/pop handle API, historical insertion mode, full upstream readback/copy semantics, or complete cross-series data-layer rules. |
+| Data operations | partial | Public typed handles expose set_data, update, owned data, len, is_empty, and remove for Candlestick/Histogram; model retains ordered replace/upsert/update-last operations, typed validation, shared logical time scale, and whitespace timestamps | No pop/data_by_index/barsInLogicalRange, historical insertion mode, complete upstream readback semantics, or full six-series data API. Input-order parity for set_data still requires upstream conformance verification. |
 | Time values | partial | UtcTimestamp, BusinessDay, ChartTime, TimePoint, UTC time behavior | Need exact upstream Time/internal-scale conversion, time-zone display semantics, and invalid-string parity at the public API boundary. |
 | Whitespace and gaps | partial | Per-series whitespace timestamps join the model-owned shared logical time scale and do not create price geometry | Need full built-in/custom series gap rendering, crosshair snapping, lookup/readback, and cross-series replacement edge cases. |
 | Chart/global options | partial | ChartSceneConfig, interaction options, localization options, series render style | No unified ChartOptions/partial-apply/get-effective-options facade or full defaults catalog. |
@@ -45,7 +45,9 @@ This matrix records the current Rust implementation boundary, not a parity claim
 
 ## Evidence and completion policy
 
-The concise implementation record is docs/architecture/implementation-status.md. Feature-level completion must cite concrete unit/integration tests and upstream source paths. The following are not sufficient by themselves:
+The concise implementation record is docs/architecture/implementation-status.md. Feature-level completion must cite concrete unit/integration tests and upstream source paths. The public facade and typed handles are implemented only for Candlestick and Histogram; this does not imply full chart or series API parity.
+
+The following are not sufficient by themselves:
 - A Rust type with a similar name.
 - A screenshot that happens to look similar.
 - A renderer-specific implementation without a renderer-neutral contract.

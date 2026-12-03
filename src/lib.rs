@@ -13,6 +13,7 @@
 
 pub mod autoscale;
 mod axes;
+pub mod chart;
 pub mod chart_model;
 mod coordinates;
 #[cfg(test)]
@@ -50,6 +51,16 @@ mod time_axis_layout;
 pub mod time_point;
 pub mod time_scale;
 pub mod vertical_viewport;
+
+/// Convenient imports for the initial high-level chart API.
+pub mod prelude {
+    pub use crate::chart::{CandlestickSeriesHandle, Chart, ChartError, HistogramSeriesHandle};
+    pub use crate::histogram::{HistogramPoint, HistogramPointError};
+    pub use crate::series::{CandlestickPoint, CandlestickPointError, SeriesError};
+    pub use crate::time_point::TimePoint;
+}
+/// High-level chart facade, typed series handles, and lifecycle errors.
+pub use chart::{CandlestickSeriesHandle, Chart, ChartError, HistogramSeriesHandle};
 
 /// Core chart state, model validation errors, and resolved price-axis targets.
 pub use chart_model::{ChartModel, ChartModelError, PriceAxisTarget};
