@@ -170,3 +170,7 @@ See [ADR 0008](../design/0008-public-chart-api-ownership.md) and the [public fac
 - Each subsystem is tested independently and through its public boundary contracts.
 
 **Merge gate:** a PR that introduces avoidable responsibility leakage, breaks encapsulation, exposes implementation details without a deliberate API decision, or creates an unnecessary core-to-adapter dependency must be redesigned before merge. This applies to implementation, tests, examples, benchmarks, and documentation—not only production modules.
+
+## Immutable renderer snapshot evaluation
+
+The first snapshot strategy evaluation is recorded in [immutable snapshot evaluation](immutable-snapshot-evaluation.md). Whole-model deep clone and whole-model Arc<ChartModel> copy-on-write are not selected: their lock-held or writer-side copy costs scale with the complete history. A private chunked point-buffer prototype shows promising append behavior, but the time-scale index, historical updates, set_data, memory retention, and multi-series consistency remain unmeasured. The next step is a focused end-to-end model prototype; no production storage or public snapshot API is approved yet.
