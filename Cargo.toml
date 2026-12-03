@@ -56,3 +56,7 @@ harness = false
 [[bench]]
 name = "runtime"
 harness = false
+
+[[bench]]
+name = "ownership"
+harness = false

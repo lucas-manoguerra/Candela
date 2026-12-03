@@ -77,3 +77,20 @@ Before marking the synchronization choice accepted:
 - The facade becomes the recommended entry point for ordinary consumers.
 - Handle ownership and synchronization are explicit API design decisions, not incidental implementation details.
 - No concrete synchronization primitive is selected by this proposal. A measured prototype is required before accepting that part of the design.
+
+## Initial ownership prototype evidence (2026-12-03)
+
+A Criterion prototype now compares direct borrowed access, Rc<RefCell<ChartModel>>, Arc<Mutex<ChartModel>>, and Arc<RwLock<ChartModel>>. The fixture contains 1,000 candlestick observations and measures replacing the latest observation plus a read, as well as read-only lookup.
+
+On one Windows host (Intel Core i5-10400 @ 2.90 GHz, rustc 1.100.0), observed medians were:
+
+| Strategy | Update + lookup | Read-only lookup |
+|---|---:|---:|
+| Borrowed direct model | 8.94 us | 2.05 ns |
+| Rc<RefCell<ChartModel>> | 9.92 us | 2.66 ns |
+| Arc<Mutex<ChartModel>> | 9.99 us | 14.82 ns |
+| Arc<RwLock<ChartModel>> | 9.62 us | 14.86 ns |
+
+A separate two-reader/one-writer batch (10,000 operations per worker, including thread setup/join) measured 114.49 ms for Mutex and 106.28 ms for RwLock. This is preliminary evidence only: one machine, one contention profile, and thread lifecycle included.
+
+The prototype suggests that the uncontended write overhead is modest relative to the current model update path, while lock acquisition is visible on read-only paths. RwLock showed a small advantage in this particular reader/writer batch but no uncontended read advantage over Mutex. No synchronization primitive is accepted by this ADR yet. Repeatable contention profiles, poisoning/error semantics, chart-handle lifecycle, clone/drop behavior, and full facade overhead remain required before a decision.
