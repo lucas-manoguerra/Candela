@@ -17,4 +17,5 @@ Create files as NNNN-short-title.md with:
 - [ADR 0006: Rendering backends and host-framework integration](0006-rendering-and-host-integration.md)
 - [ADR 0007: Text layout and glyph rendering boundary](0007-text-layout-and-glyph-rendering.md)
 - [ADR 0008: Public chart facade and typed series-handle ownership](0008-public-chart-api-ownership.md)
+- [ADR 0009: Strict responsibility boundaries and encapsulation](0009-strict-separation-and-encapsulation.md)
 - [Chart engine restructuring roadmap](../architecture/restructure-roadmap.md)
